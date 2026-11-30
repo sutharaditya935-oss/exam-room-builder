@@ -1,0 +1,19 @@
+# build output (made by launcher/build.ps1 and by GitHub Actions)
+/Exam Room Builder.exe
+/dist/
+/signed/
+launcher/build.log
+launcher/ExamRoomBuilder.ico
+
+# files people create while using the app - never commit real exams, answers or marks
+*.examsub
+*_submission.zip
+*_StudentRoom/
+*_StudentRoom.zip
+*_FacultyTools/
+Room_Data/
+evaluations/
+marks_*.json
+*_marks.csv
+*Question Paper*.docx
+*Question Paper*.pdf

@@ -1,0 +1,129 @@
+===============================================================================
+  EXAM ROOM BUILDER  -  create exam rooms without the command line
+===============================================================================
+
+WHAT IS IN THIS FOLDER
+  Exam Room Builder.bat ..... double-click to open the faculty app
+  ExamBuilder.ps1 ........... the faculty app (needed by the .bat)
+  RoomTemplate\ExamRoom.ps1 . the student exam room every generated room uses
+  Samples\ .................. a sample exam to try (password: demo@1234)
+
+Works on Windows 10/11 as it is - nothing to install.
+
+-------------------------------------------------------------------------------
+1. CREATE AN EXAM
+-------------------------------------------------------------------------------
+  Double-click  "Exam Room Builder.bat".
+
+  Exam details (left, top)
+    Exam title, subject code, institution/department.
+    Faculty password - type it in BOTH boxes (at least 6 characters). It is
+      used to unlock a locked exam and to evaluate. Only a fingerprint of it is
+      stored, so write it down somewhere safe - it cannot be recovered.
+    Lock after N window exits - how many times a student may leave the exam
+      window before the exam locks (leaving for ~1 second always locks).
+
+  Questions (left, bottom)
+    + Add question, Remove, Up / Down to change the order.
+
+  Question editor (right)
+    Title, answer type (Java, C, C++, Python or Theory/text), marks, CO,
+    Bloom level, the question text, and the starter code the student's
+    answer file begins with.
+      Java: the starter code must contain  public class Name  (the default
+      starter code does). Each Java question needs its own class name.
+    Test cases (optional): the input the program reads and the output it must
+      print. Double-click a cell to edit. Test cases stay in YOUR exam file -
+      they are never copied into the student room.
+
+  Save / Save as... stores the exam as  <name>.exam.json  - open it again
+  later with Open... to change it or to make a new version.
+
+  Q.1 / Q.2 and sub-parts
+    "+ Main question (Q)" starts Q.1, Q.2 ...; "+ Sub-part" adds (a), (b) ...
+    to the current main question. The tick box "Starts a new main question"
+    on each question does the same. Labels like Q.1(a) are worked out for you.
+
+-------------------------------------------------------------------------------
+1b. GENERATE THE QUESTION PAPER (GMIU format)
+-------------------------------------------------------------------------------
+  Fill in the "Question paper" tab (university, institute, examination,
+  subject name, date, semester, time, set, instructions, Bloom % weightage,
+  number of COs). Give every question its CO and Bloom level (BL).
+  Click "Generate question paper..." and choose a folder. It writes:
+    <code> <subject> Question Paper Faculty Set A.docx / .pdf
+        - with Marks, CO and BL columns and the CO and Bloom distribution
+          tables (all totals are calculated for you)
+    <code> <subject> Question Paper Students Set A.docx / .pdf
+        - the student version (Marks only)
+  The PDF is made by Microsoft Word; without Word you still get the .docx.
+  Test cases are never printed on the paper.
+
+-------------------------------------------------------------------------------
+2. GENERATE THE EXAM ROOM
+-------------------------------------------------------------------------------
+  Click "Generate exam room..." and choose a folder. It creates:
+
+    <exam>_StudentRoom\       give this to the students / lab PCs
+    <exam>_StudentRoom.zip    the same thing as one zip file
+    <exam>_FacultyTools\      KEEP THIS FOR YOURSELF (evaluation)
+
+  Students double-click  Start_Exam.bat  inside the student room.
+
+-------------------------------------------------------------------------------
+3. DURING THE EXAM (student side)
+-------------------------------------------------------------------------------
+  - The exam window is maximized and kept on top.
+  - Students write answers INSIDE the window in a full-screen editor.
+  - Leaving the window LOCKS the exam: the window shows EXAM VIOLATION and
+    only the faculty password unlocks it (type U on the lock screen).
+  - R runs/tests an answer if the compiler is installed on that PC
+    (Java JDK, gcc/g++ for C/C++, Python). Programs are stopped after 10 s.
+  - S is the FINAL submission (the student types SUBMIT): the answers are sealed
+    (encrypted) into  <enrollment>_<subject>.examsub  and the exam room then
+    REMOVES itself from the PC (answers, logs, the room). Only the sealed file
+    and a "hand this file to your faculty" note remain. Students cannot open or
+    change the sealed file - only Exam Room Builder (with the faculty password).
+  - Faculty "collect now": in the room press F (or X on the lock screen), type
+    the faculty password, then REMOVE - the answers so far are sealed and the
+    room is removed. Use it for a student who does not submit.
+
+-------------------------------------------------------------------------------
+4. EVALUATE (in the app - recommended)
+-------------------------------------------------------------------------------
+  Open the exam in Exam Room Builder, click "Evaluate submissions..." and
+  choose the folder with the students' sealed *.examsub files - they may also be
+  inside sub-folders (e.g. you collected the whole student-room folders); the
+  same file collected twice counts once. Type the faculty password once - it
+  unlocks this exam's key. Student rooms that were NOT submitted yet (no sealed
+  file) are reported: the student must do S + SUBMIT, or collect it with F. A file that was changed after
+  sealing is shown as ERROR (TAMPERED); two files with the same enrollment
+  number are shown as DUPLICATE.
+    - Every student is listed with status (Submitted / LOCKED), window exits,
+      whether they used this exact exam version, and their marks so far.
+    - "Run tests for ALL students" compiles/runs every code answer against your
+      hidden test cases and SUGGESTS marks (marks x tests passed). You can
+      change any mark. Theory answers are marked by hand.
+    - A test that Windows refuses to run (e.g. Smart App Control blocking a
+      compiled C/C++ answer) is shown as "could not run" - it never counts as
+      a fail; mark that answer by hand or run the tests again.
+    - "Save marks" keeps your marks (marks_<exam>.json in that folder), writes
+      evaluations\<enrollment>_evaluation.txt (with your remarks), and updates
+      ONE class marks sheet  <subject>_<exam>_marks.csv  - all students, one row
+      each (marks per question, total, status, window exits). Opens in Excel.
+      Marks stay with the faculty - never put into a student's file.
+    - "Export marks sheet" saves a copy of that class sheet anywhere you like.
+  Running tests needs the compiler on YOUR PC (Java JDK, gcc/g++, Python).
+
+  The generated  <exam>_FacultyTools\  folder holds the full exam (.exam.json,
+  with the test cases and the protected key). Keep it - without it (or your
+  saved exam file) the sealed submissions of that exam cannot be opened.
+  If you change the faculty password, the app asks for the old one and moves
+  the key over, so earlier sealed files still open with the new password.
+
+-------------------------------------------------------------------------------
+LIMITS
+-------------------------------------------------------------------------------
+  The anti-cheat runs on the student's own PC: it deters and records, but a
+  student who knows PowerShell could work around it. For high-stakes exams
+  also use Windows Kiosk mode / Assigned Access or Safe Exam Browser.

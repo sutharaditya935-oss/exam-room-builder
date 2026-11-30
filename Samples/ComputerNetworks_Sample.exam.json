@@ -1,0 +1,89 @@
+{
+    "Format":  "ExamRoomBuilder/2",
+    "Title":  "Computer Networks - Sample Exam",
+    "SubjectCode":  "DEMO101",
+    "Institution":  "Demo Department",
+    "FacultyPasswordHash":  "29d1281934b777f0aa3256eba7886479dfab1d2637927b73f6657344a0ea59b0",
+    "MaxExits":  3,
+    "Paper":  {
+                  "University":  "GYANMANJARI INNOVATIVE UNIVERSITY",
+                  "Institute":  "GYANMANJARI INSTITUTE OF TECHNOLOGY",
+                  "ExamName":  "B.Tech- Sample Examination",
+                  "SubjectName":  "Computer Networks",
+                  "Date":  "01-01-2027",
+                  "Semester":  "04",
+                  "Time":  "10:30 AM to 11:30 AM",
+                  "SetName":  "A",
+                  "Instructions":  [
+                                       "All Questions are compulsory.",
+                                       "Make suitable assumptions wherever necessary.",
+                                       "Figures to the right indicate full marks."
+                                   ],
+                  "BloomWeightage":  [
+                                         10,
+                                         25,
+                                         25,
+                                         20,
+                                         10,
+                                         10
+                                     ],
+                  "COCount":  6
+              },
+    "SubmissionKey":  {
+                          "Public":  "",
+                          "PrivateProtected":  ""
+                      },
+    "Questions":  [
+                      {
+                          "NewMain":  true,
+                          "Title":  "OSI model",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO1",
+                          "Bloom":  "Remember",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ],
+                          "Text":  "List the seven layers of the OSI model and state the main function of each layer."
+                      },
+                      {
+                          "NewMain":  false,
+                          "Title":  "TCP vs UDP",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO1",
+                          "Bloom":  "Understand",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ],
+                          "Text":  "Differentiate between TCP and UDP. Give one application that uses each and explain why."
+                      },
+                      {
+                          "NewMain":  true,
+                          "Title":  "Valid IPv4 address",
+                          "Type":  "python",
+                          "Marks":  10,
+                          "CO":  "CO2",
+                          "Bloom":  "Apply",
+                          "Text":  "Write a Python program that reads one line containing an IPv4 address and prints VALID if it is a valid dotted-decimal IPv4 address (four numbers from 0 to 255), otherwise INVALID.",
+                          "Starter":  "# read the address and print VALID or INVALID\r\naddress = input().strip()\r\n",
+                          "Tests":  [
+                                        {
+                                            "Input":  "192.168.1.10",
+                                            "Expected":  "VALID"
+                                        },
+                                        {
+                                            "Input":  "256.1.1.1",
+                                            "Expected":  "INVALID"
+                                        },
+                                        {
+                                            "Input":  "10.0.0",
+                                            "Expected":  "INVALID"
+                                        }
+                                    ]
+                      }
+                  ],
+    "LastGenerated":  null
+}

@@ -1,0 +1,1957 @@
+# =====================================================================
+#  EXAM ROOM BUILDER  (faculty app, Windows)
+#  - Create an exam: Q.1, Q.2 ... with sub-parts (a), (b) ..., marks, CO,
+#    Bloom level, answer type, starter code, test cases, faculty password.
+#  - Generate a ready-to-copy student EXAM ROOM from it.
+#  - Generate the GMIU QUESTION PAPER (faculty + student versions) as
+#    Word .docx and PDF (PDF needs Microsoft Word on this PC).
+#  Start it with "Exam Room Builder.bat" (double-click).
+# =====================================================================
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+
+$AppName      = "Exam Room Builder"
+$AppDir       = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+$TemplatePath = Join-Path $AppDir "RoomTemplate\ExamRoom.ps1"
+$Utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
+
+function Show-Msg([string]$text, [string]$icon = "Information", [string]$buttons = "OK") {
+    return [System.Windows.MessageBox]::Show($text, $AppName, [System.Windows.MessageBoxButton]$buttons, [System.Windows.MessageBoxImage]$icon)
+}
+
+try {
+
+# ---- requirements: Windows PowerShell 5 and .NET Framework 4.5+ (both built into every Windows 10 and 11) ----
+$needs = @()
+if ($PSVersionTable.PSVersion.Major -lt 5) { $needs += "Windows PowerShell 5.1 (this PC has " + $PSVersionTable.PSVersion + ") - install Windows Management Framework 5.1 from Microsoft" }
+$netRelease = 0; try { $netRelease = [int](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" -ErrorAction Stop).Release } catch { }
+if ($netRelease -lt 378389) { $needs += ".NET Framework 4.5 or newer (install .NET Framework 4.8 from Microsoft, or run Windows Update)" }
+if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { $needs += "PowerShell is locked down on this PC (" + $ExecutionContext.SessionState.LanguageMode + " mode) - ask the IT department to allow PowerShell scripts" }
+if ($needs.Count) { throw ("This PC is missing what $AppName needs:`r`n`r`n- " + ($needs -join "`r`n- ")) }
+
+if (-not ("ExamRoom.TestCase" -as [type])) {
+    Add-Type -TypeDefinition @"
+namespace ExamRoom {
+    public class TestCase {
+        public string Input { get; set; }
+        public string Expected { get; set; }
+        public TestCase() { Input = ""; Expected = ""; }
+    }
+}
+"@
+}
+if (-not (Test-Path -LiteralPath $TemplatePath)) { throw "The room template is missing: $TemplatePath" }
+
+# ---------------- data ----------------
+$TypeCodes   = @("java", "c", "cpp", "python", "text")
+$TypeNames   = @("Java", "C", "C++", "Python", "Theory (text answer)")
+$BloomLevels = @("Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create")
+$BloomCodes  = @("R", "U", "A", "N", "E", "C")
+
+function Get-Sha256([string]$s) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s))) | ForEach-Object { $_.ToString("x2") }) -join ""
+}
+# Bloom name or letter -> index 0..5 (R U A N E C), or -1
+function Get-BloomIndex([string]$b) {
+    $t = ([string]$b).Trim()
+    for ($i = 0; $i -lt 6; $i++) { if ($t -ieq $BloomLevels[$i] -or $t -ieq $BloomCodes[$i]) { return $i } }
+    if ($t -ieq "Analyse") { return 3 }
+    return -1
+}
+
+function Get-DefaultStarter([string]$type, [string]$className) {
+    switch ($type) {
+        "java"   { return "public class $className {`r`n    public static void main(String[] args) {`r`n        // write your code here`r`n    }`r`n}`r`n" }
+        "c"      { return "#include <stdio.h>`r`n`r`nint main(void) {`r`n    // write your code here`r`n    return 0;`r`n}`r`n" }
+        "cpp"    { return "#include <iostream>`r`nusing namespace std;`r`n`r`nint main() {`r`n    // write your code here`r`n    return 0;`r`n}`r`n" }
+        "python" { return "# write your code here`r`n" }
+        default  { return "" }
+    }
+}
+function Get-JavaClass([string]$starter) {
+    $m = [regex]::Match([string]$starter, 'public\s+(?:final\s+|abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ""
+}
+function Get-FreeJavaClass {
+    $used = @($script:Exam.Questions | ForEach-Object { Get-JavaClass $_.Starter })
+    $k = $script:Exam.Questions.Count + 1
+    while ($used -contains ("Q" + $k)) { $k++ }
+    return ("Q" + $k)
+}
+
+# NOTE: the leading comma stops PowerShell from "unrolling" the (empty) list into nothing
+function New-TestList { return ,(New-Object 'System.Collections.ObjectModel.ObservableCollection[ExamRoom.TestCase]') }
+function New-Question([bool]$newMain = $true) {
+    $q = @{ NewMain = $newMain; Title = ""; Text = ""; Type = "text"; Marks = "5"; CO = "CO1"; Bloom = "Apply"; Starter = ""; Tests = (New-TestList) }
+    return $q
+}
+function New-ExamModel {
+    $e = @{
+        Title = ""; SubjectCode = ""; Institution = ""; PasswordHash = ""; MaxExits = 3; LastGenerated = $null
+        University = "GYANMANJARI INNOVATIVE UNIVERSITY"; Institute = "GYANMANJARI INSTITUTE OF TECHNOLOGY"
+        ExamName = ""; SubjectName = ""; Date = ""; Semester = ""; Time = ""; SetName = "A"
+        Instructions = "All Questions are compulsory.`r`nMake suitable assumptions wherever necessary.`r`nFigures to the right indicate full marks."
+        BloomWeightage = @(10, 25, 25, 20, 10, 10); COCount = 6
+        # sealed submissions: RSA key pair of this exam. Public = lock-only key given to the room;
+        # Private = protected with the faculty password (only this app can open submissions)
+        KeyPublic = ""; KeyPrivate = ""
+        Questions = (New-Object System.Collections.ArrayList)
+    }
+    return $e
+}
+
+# ---------------- encryption (sealed submissions) ----------------
+# password -> 64 key bytes (PBKDF2-HMAC-SHA256, 200 000 rounds).
+# Own implementation of the standard (RFC 8018) so it also runs on .NET Framework 4.5 / every Windows 10
+# build - .NET's own SHA-256 variant needs 4.7.2. It gives exactly the same bytes as .NET's version.
+function Get-PasswordKeys([string]$pw, [byte[]]$salt) {
+    if (-not ("ExamRoom.Kdf" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Security.Cryptography;
+namespace ExamRoom {
+    public static class Kdf {
+        public static byte[] Pbkdf2Sha256(byte[] password, byte[] salt, int iterations, int length) {
+            byte[] output = new byte[length];
+            using (HMACSHA256 hmac = new HMACSHA256(password)) {
+                int blocks = (length + 31) / 32;
+                for (int b = 1; b <= blocks; b++) {
+                    byte[] first = new byte[salt.Length + 4];
+                    Buffer.BlockCopy(salt, 0, first, 0, salt.Length);
+                    first[salt.Length] = (byte)(b >> 24); first[salt.Length + 1] = (byte)(b >> 16);
+                    first[salt.Length + 2] = (byte)(b >> 8); first[salt.Length + 3] = (byte)b;
+                    byte[] u = hmac.ComputeHash(first);
+                    byte[] t = (byte[])u.Clone();
+                    for (int i = 1; i < iterations; i++) {
+                        u = hmac.ComputeHash(u);
+                        for (int j = 0; j < t.Length; j++) { t[j] ^= u[j]; }
+                    }
+                    int off = (b - 1) * 32;
+                    Array.Copy(t, 0, output, off, Math.Min(32, length - off));
+                }
+            }
+            return output;
+        }
+    }
+}
+"@
+    }
+    return ,[ExamRoom.Kdf]::Pbkdf2Sha256([System.Text.Encoding]::UTF8.GetBytes($pw.Trim()), $salt, 200000, 64)
+}
+# AES-256-CBC + HMAC-SHA256 with a password; result = base64( salt | iv | cipher | mac )
+function Protect-WithPassword([string]$text, [string]$pw) {
+    $salt = New-Object byte[] 16; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($salt)
+    $k = Get-PasswordKeys $pw $salt
+    $aes = [System.Security.Cryptography.Aes]::Create(); $aes.KeySize = 256; $aes.Key = [byte[]]$k[0..31]; $aes.GenerateIV()
+    $plain = [System.Text.Encoding]::UTF8.GetBytes($text)
+    $ct = $aes.CreateEncryptor().TransformFinalBlock($plain, 0, $plain.Length)
+    $body = [byte[]]($salt + $aes.IV + $ct)
+    $mac = ([System.Security.Cryptography.HMACSHA256]::new([byte[]]$k[32..63])).ComputeHash($body)
+    return [Convert]::ToBase64String([byte[]]($body + $mac))
+}
+# returns the text, or $null if the password is wrong / the data was changed
+function Unprotect-WithPassword([string]$b64, [string]$pw) {
+    try {
+        $all = [Convert]::FromBase64String($b64)
+        $salt = [byte[]]$all[0..15]; $iv = [byte[]]$all[16..31]
+        $body = [byte[]]$all[0..($all.Length - 33)]; $mac = [byte[]]$all[($all.Length - 32)..($all.Length - 1)]
+        $k = Get-PasswordKeys $pw $salt
+        $chk = ([System.Security.Cryptography.HMACSHA256]::new([byte[]]$k[32..63])).ComputeHash($body)
+        if ([Convert]::ToBase64String($chk) -ne [Convert]::ToBase64String($mac)) { return $null }
+        $aes = [System.Security.Cryptography.Aes]::Create(); $aes.KeySize = 256; $aes.Key = [byte[]]$k[0..31]; $aes.IV = $iv
+        $ct = [byte[]]$all[32..($all.Length - 33)]
+        return [System.Text.Encoding]::UTF8.GetString($aes.CreateDecryptor().TransformFinalBlock($ct, 0, $ct.Length))
+    } catch { return $null }
+}
+# create the exam's key pair; the private key is protected with the faculty password
+function New-ExamKeyPair([string]$pw) {
+    $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider(3072)
+    $rsa.PersistKeyInCsp = $false
+    $script:Exam.KeyPublic = $rsa.ToXmlString($false)
+    $script:Exam.KeyPrivate = Protect-WithPassword $rsa.ToXmlString($true) $pw
+    $rsa.Dispose()
+}
+# open a sealed .examsub file. Returns @{ Ok; Header; ZipBytes; Error }
+function Unprotect-Package([string]$path, $rsa) {
+    $res = @{ Ok = $false; Header = $null; ZipBytes = $null; Error = "" }
+    try {
+        $all = [System.IO.File]::ReadAllBytes($path)
+        if ($all.Length -lt 100 -or [System.Text.Encoding]::ASCII.GetString($all, 0, 8) -ne "EXAMSUB1") { $res.Error = "not a sealed submission file"; return $res }
+        $pos = 8
+        $hl = [BitConverter]::ToInt32($all, $pos); $pos += 4
+        $res.Header = [System.Text.Encoding]::UTF8.GetString($all, $pos, $hl) | ConvertFrom-Json; $pos += $hl
+        $wl = [BitConverter]::ToInt32($all, $pos); $pos += 4
+        $wrapped = New-Object byte[] $wl; [Array]::Copy($all, $pos, $wrapped, 0, $wl); $pos += $wl
+        $iv = New-Object byte[] 16; [Array]::Copy($all, $pos, $iv, 0, 16); $pos += 16
+        $ctLen = $all.Length - 32 - $pos
+        $keys = $rsa.Decrypt($wrapped, $true)
+        $bodyLen = $all.Length - 32
+        $mac = ([System.Security.Cryptography.HMACSHA256]::new([byte[]]$keys[32..63])).ComputeHash($all, 0, $bodyLen)
+        $stored = New-Object byte[] 32; [Array]::Copy($all, $bodyLen, $stored, 0, 32)
+        if ([Convert]::ToBase64String($mac) -ne [Convert]::ToBase64String($stored)) { $res.Error = "TAMPERED: the file was changed after it was sealed"; return $res }
+        $aes = [System.Security.Cryptography.Aes]::Create(); $aes.KeySize = 256; $aes.Key = [byte[]]$keys[0..31]; $aes.IV = $iv
+        $res.ZipBytes = $aes.CreateDecryptor().TransformFinalBlock($all, $pos, $ctLen)
+        $res.Ok = $true
+    } catch { $res.Error = "cannot be opened with this exam's key (" + $_.Exception.Message + ")" }
+    return $res
+}
+
+# ---- Q.1 / Q.2 grouping ----
+# Main-question number of every question (a question with NewMain starts a new Q).
+function Get-MainNumbers {
+    $nums = @(); $m = 0
+    for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
+        if ($i -eq 0 -or $script:Exam.Questions[$i].NewMain) { $m++ }
+        $nums += $m
+    }
+    return ,$nums
+}
+# "Q.1(a)" style labels ("Q.2" when a main question has only one part).
+function Get-QLabels {
+    $nums = Get-MainNumbers
+    $count = @{}; foreach ($g in $nums) { $count[$g] = 1 + [int]$count[$g] }
+    $seen = @{}; $labels = @()
+    foreach ($g in $nums) {
+        $k = [int]$seen[$g]; $seen[$g] = $k + 1
+        if ($count[$g] -eq 1) { $labels += "Q.$g" } else { $labels += ("Q.$g(" + [char](97 + $k) + ")") }
+    }
+    return ,$labels
+}
+# List of main questions, each a list of question hashtables.
+function Get-MainGroups {
+    $groups = New-Object System.Collections.ArrayList
+    $nums = Get-MainNumbers
+    for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
+        if ($groups.Count -lt $nums[$i]) { [void]$groups.Add((New-Object System.Collections.ArrayList)) }
+        [void]$groups[$nums[$i] - 1].Add($script:Exam.Questions[$i])
+    }
+    return ,$groups
+}
+function Get-QShortTitle($q, [int]$max = 48) {
+    $t = ([string]$q.Title).Trim()
+    if (-not $t) { $t = (([string]$q.Text).Trim() -split "`r?`n")[0] }
+    if (-not $t) { return "(no text yet)" }
+    if ($t.Length -gt $max) { $t = $t.Substring(0, $max - 3) + "..." }
+    return $t
+}
+
+# ---------------- window ----------------
+[xml]$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Exam Room Builder" Width="1260" Height="840" MinWidth="1060" MinHeight="660"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#F3F5F8">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="10,5"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style TargetType="TextBox"><Setter Property="Padding" Value="4,3"/></Style>
+    <Style TargetType="GroupBox">
+      <Setter Property="Padding" Value="8"/>
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#C9D1DB"/>
+    </Style>
+    <Style x:Key="Lbl" TargetType="TextBlock">
+      <Setter Property="Margin" Value="0,7,0,3"/>
+      <Setter Property="Foreground" Value="#2B3A4A"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#6B7785"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+  </Window.Resources>
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="#1F4E79" Padding="12,9">
+      <DockPanel>
+        <TextBlock Text="Exam Room Builder" Foreground="White" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,20,0"/>
+        <StackPanel Orientation="Horizontal">
+          <Button x:Name="btnNew" Content="New exam"/>
+          <Button x:Name="btnOpen" Content="Open..."/>
+          <Button x:Name="btnSave" Content="Save"/>
+          <Button x:Name="btnSaveAs" Content="Save as..."/>
+          <Button x:Name="btnEvaluate" Content="Evaluate submissions..." FontWeight="SemiBold"
+                  Background="#5B3FA0" Foreground="White" BorderBrush="#5B3FA0" Margin="12,0,6,0"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button x:Name="btnPaper" Content="Generate question paper..." FontWeight="SemiBold"
+                  Background="#B85C00" Foreground="White" BorderBrush="#B85C00" Padding="14,5"/>
+          <Button x:Name="btnGenerate" Content="Generate exam room..." FontWeight="SemiBold" Margin="0"
+                  Background="#2E7D4F" Foreground="White" BorderBrush="#2E7D4F" Padding="14,5"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Background="#E3E8EE" Padding="12,5">
+      <TextBlock x:Name="txtStatus" Text="Ready."/>
+    </Border>
+    <Grid Margin="10">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="370"/>
+        <ColumnDefinition Width="10"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <Grid Grid.Column="0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" MaxHeight="420"/>
+          <RowDefinition Height="8"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <TabControl Grid.Row="0" Background="White" BorderBrush="#C9D1DB">
+          <TabItem x:Name="tabRoom" Header="  Exam room  ">
+            <StackPanel Margin="8">
+              <TextBlock Style="{StaticResource Lbl}" Text="Exam title *  (shown in the student room)" Margin="0,0,0,3"/>
+              <TextBox x:Name="txtTitle"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock Style="{StaticResource Lbl}" Text="Subject code"/>
+                  <TextBox x:Name="txtSubject"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Style="{StaticResource Lbl}" Text="Lock after"/>
+                  <StackPanel Orientation="Horizontal">
+                    <ComboBox x:Name="cmbExits" Width="52"/>
+                    <TextBlock Text=" window exit(s)" VerticalAlignment="Center"/>
+                  </StackPanel>
+                </StackPanel>
+              </Grid>
+              <TextBlock Style="{StaticResource Lbl}" Text="Department (shown in the room)"/>
+              <TextBox x:Name="txtInstitution"/>
+              <TextBlock Style="{StaticResource Lbl}" Text="Faculty password * (unlock + evaluate)"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <PasswordBox x:Name="pwd1" Grid.Column="0" Padding="4,3" ToolTip="Password"/>
+                <PasswordBox x:Name="pwd2" Grid.Column="2" Padding="4,3" ToolTip="Type it again"/>
+              </Grid>
+              <TextBlock x:Name="lblPwd" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+            </StackPanel>
+          </TabItem>
+          <TabItem x:Name="tabPaper" Header="  Question paper  ">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="370">
+              <StackPanel Margin="8,8,14,8">
+                <TextBlock Style="{StaticResource Lbl}" Text="University" Margin="0,0,0,3"/>
+                <TextBox x:Name="txtUniversity"/>
+                <TextBlock Style="{StaticResource Lbl}" Text="Institute"/>
+                <TextBox x:Name="txtInstitute"/>
+                <TextBlock Style="{StaticResource Lbl}" Text="Examination  (e.g. B.Tech- Sessional Examination-1 Winter-2026)"/>
+                <TextBox x:Name="txtExamName"/>
+                <TextBlock Style="{StaticResource Lbl}" Text="Subject name  (subject code is on the Exam room tab)"/>
+                <TextBox x:Name="txtSubjectName"/>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="70"/><ColumnDefinition Width="8"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
+                  <StackPanel Grid.Column="0"><TextBlock Style="{StaticResource Lbl}" Text="Date"/><TextBox x:Name="txtDate"/></StackPanel>
+                  <StackPanel Grid.Column="2"><TextBlock Style="{StaticResource Lbl}" Text="Semester"/><TextBox x:Name="txtSemester"/></StackPanel>
+                  <StackPanel Grid.Column="4"><TextBlock Style="{StaticResource Lbl}" Text="Set"/><TextBox x:Name="txtSet"/></StackPanel>
+                </Grid>
+                <TextBlock Style="{StaticResource Lbl}" Text="Time  (e.g. 10:30 AM to 1:00 PM)"/>
+                <TextBox x:Name="txtTime"/>
+                <TextBlock Style="{StaticResource Lbl}" Text="Instructions  (one per line)"/>
+                <TextBox x:Name="txtInstructions" AcceptsReturn="True" TextWrapping="Wrap" Height="64" VerticalScrollBarVisibility="Auto"/>
+                <TextBlock Style="{StaticResource Lbl}" Text="Bloom % weightage as per syllabus  (R  U  A  N  E  C)"/>
+                <UniformGrid Columns="6">
+                  <TextBox x:Name="wb0" Margin="0,0,4,0"/><TextBox x:Name="wb1" Margin="0,0,4,0"/><TextBox x:Name="wb2" Margin="0,0,4,0"/>
+                  <TextBox x:Name="wb3" Margin="0,0,4,0"/><TextBox x:Name="wb4" Margin="0,0,4,0"/><TextBox x:Name="wb5"/>
+                </UniformGrid>
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                  <TextBlock Text="Course outcomes on the paper: CO1 to CO" VerticalAlignment="Center"/>
+                  <ComboBox x:Name="cmbCOCount" Width="50"/>
+                </StackPanel>
+              </StackPanel>
+            </ScrollViewer>
+          </TabItem>
+        </TabControl>
+        <GroupBox Header="Questions" Grid.Row="2">
+          <DockPanel>
+            <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+              <Button x:Name="btnAddMain" Content="+ Main question (Q)" Margin="0,4,6,0"/>
+              <Button x:Name="btnAddSub" Content="+ Sub-part" Margin="0,4,6,0"/>
+              <Button x:Name="btnRemoveQ" Content="Remove" Margin="0,4,6,0"/>
+              <Button x:Name="btnUpQ" Content="Up" Margin="0,4,6,0"/>
+              <Button x:Name="btnDownQ" Content="Down" Margin="0,4,0,0"/>
+            </WrapPanel>
+            <TextBlock x:Name="lblTotal" DockPanel.Dock="Bottom" Margin="0,6,0,0" FontWeight="SemiBold" Foreground="#1F4E79" TextWrapping="Wrap"/>
+            <ListBox x:Name="lstQuestions" BorderBrush="#C9D1DB"/>
+          </DockPanel>
+        </GroupBox>
+      </Grid>
+
+      <GroupBox x:Name="grpQuestion" Grid.Column="2" Header="Question">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="2*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="3*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="2*"/>
+          </Grid.RowDefinitions>
+          <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <TextBlock Style="{StaticResource Lbl}" Text="Short title  (optional - shown in lists; the paper prints only the question text)" Margin="0,0,0,3"/>
+              <TextBox x:Name="txtQTitle"/>
+            </StackPanel>
+            <CheckBox x:Name="chkNewMain" Grid.Column="2" VerticalAlignment="Bottom" Margin="0,0,0,5"
+                      Content="Starts a new main question (Q.x)"/>
+          </Grid>
+          <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="190"/><ColumnDefinition Width="10"/>
+              <ColumnDefinition Width="80"/><ColumnDefinition Width="10"/>
+              <ColumnDefinition Width="90"/><ColumnDefinition Width="10"/>
+              <ColumnDefinition Width="140"/><ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <TextBlock Style="{StaticResource Lbl}" Text="Answer type / language"/>
+              <ComboBox x:Name="cmbType"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Style="{StaticResource Lbl}" Text="Marks *"/>
+              <TextBox x:Name="txtMarks"/>
+            </StackPanel>
+            <StackPanel Grid.Column="4">
+              <TextBlock Style="{StaticResource Lbl}" Text="CO"/>
+              <ComboBox x:Name="cmbCO" IsEditable="True"/>
+            </StackPanel>
+            <StackPanel Grid.Column="6">
+              <TextBlock Style="{StaticResource Lbl}" Text="Bloom level (BL)"/>
+              <ComboBox x:Name="cmbBloom"/>
+            </StackPanel>
+          </Grid>
+          <TextBlock Grid.Row="2" Style="{StaticResource Lbl}" Text="Question text *  (printed on the paper and shown to the student)"/>
+          <TextBox x:Name="txtQText" Grid.Row="3" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+          <DockPanel Grid.Row="4" Margin="0,8,0,3">
+            <Button x:Name="btnDefaultStarter" DockPanel.Dock="Right" Content="Insert default starter code" Padding="8,2" Margin="0"/>
+            <TextBlock x:Name="lblStarter" Style="{StaticResource Lbl}" Margin="0" VerticalAlignment="Center" Text="Starter code  (the student's answer file starts with this)"/>
+          </DockPanel>
+          <TextBox x:Name="txtStarter" Grid.Row="5" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" FontSize="13"
+                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#FBFCFD"/>
+          <StackPanel Grid.Row="6" Margin="0,8,0,3">
+            <TextBlock Style="{StaticResource Lbl}" Margin="0" Text="Test cases  (optional - for auto-grading)"/>
+            <TextBlock x:Name="lblTests" Style="{StaticResource Hint}"/>
+          </StackPanel>
+          <DataGrid x:Name="dgTests" Grid.Row="7" AutoGenerateColumns="False" CanUserAddRows="True" CanUserDeleteRows="True"
+                    HeadersVisibility="All" RowHeaderWidth="18" GridLinesVisibility="Horizontal" BorderBrush="#C9D1DB">
+            <DataGrid.Columns>
+              <DataGridTemplateColumn Header="Input (what the program reads)" Width="*">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate><TextBlock Text="{Binding Input}" FontFamily="Consolas" TextWrapping="Wrap" Margin="3,2"/></DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+                <DataGridTemplateColumn.CellEditingTemplate>
+                  <DataTemplate><TextBox Text="{Binding Input, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" FontFamily="Consolas" TextWrapping="Wrap"/></DataTemplate>
+                </DataGridTemplateColumn.CellEditingTemplate>
+              </DataGridTemplateColumn>
+              <DataGridTemplateColumn Header="Expected output (what it must print)" Width="*">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate><TextBlock Text="{Binding Expected}" FontFamily="Consolas" TextWrapping="Wrap" Margin="3,2"/></DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+                <DataGridTemplateColumn.CellEditingTemplate>
+                  <DataTemplate><TextBox Text="{Binding Expected, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" FontFamily="Consolas" TextWrapping="Wrap"/></DataTemplate>
+                </DataGridTemplateColumn.CellEditingTemplate>
+              </DataGridTemplateColumn>
+            </DataGrid.Columns>
+          </DataGrid>
+        </Grid>
+      </GroupBox>
+    </Grid>
+  </DockPanel>
+</Window>
+"@
+
+$window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+foreach ($n in @("btnNew","btnOpen","btnSave","btnSaveAs","btnEvaluate","btnGenerate","btnPaper","txtStatus","txtTitle","txtSubject","cmbExits",
+                 "txtInstitution","pwd1","pwd2","lblPwd","txtUniversity","txtInstitute","txtExamName","txtSubjectName","txtDate",
+                 "txtSemester","txtSet","txtTime","txtInstructions","wb0","wb1","wb2","wb3","wb4","wb5","cmbCOCount",
+                 "tabRoom","tabPaper","btnAddMain","btnAddSub","btnRemoveQ","btnUpQ","btnDownQ","lblTotal",
+                 "lstQuestions","grpQuestion","txtQTitle","chkNewMain","cmbType","txtMarks","cmbCO","cmbBloom","txtQText",
+                 "btnDefaultStarter","lblStarter","txtStarter","lblTests","dgTests")) {
+    Set-Variable -Name $n -Value $window.FindName($n) -Scope Script
+}
+$WbBoxes = @($wb0, $wb1, $wb2, $wb3, $wb4, $wb5)
+# the app's own icon (title bar + taskbar) when it is available next to this script
+$IconPath = Join-Path $AppDir "ExamRoomBuilder.ico"
+if (-not (Test-Path -LiteralPath $IconPath)) { $IconPath = Join-Path $AppDir "launcher\ExamRoomBuilder.ico" }
+if (Test-Path -LiteralPath $IconPath) { try { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create((New-Object System.Uri $IconPath)) } catch { } }
+foreach ($i in 1..5) { [void]$cmbExits.Items.Add([string]$i) }
+foreach ($i in 1..10) { [void]$cmbCOCount.Items.Add([string]$i) }
+foreach ($t in $TypeNames) { [void]$cmbType.Items.Add($t) }
+for ($i = 0; $i -lt 6; $i++) { [void]$cmbBloom.Items.Add($BloomCodes[$i] + " - " + $BloomLevels[$i]) }
+function Fill-COItems { $cur = $cmbCO.Text; $cmbCO.Items.Clear(); for ($i = 1; $i -le [Math]::Max(1, [int]$script:Exam.COCount); $i++) { [void]$cmbCO.Items.Add("CO$i") }; $cmbCO.Text = $cur }
+
+# ---------------- state ----------------
+$script:Exam        = New-ExamModel
+$script:CurIndex    = -1
+$script:Loading     = $false
+$script:Dirty       = $false
+$script:ProjectPath = $null
+$script:LastOutDir  = $null
+
+function Set-Status([string]$s) { $txtStatus.Text = $s }
+function Update-WindowTitle {
+    $name = "New exam"
+    if ($script:ProjectPath) { $name = Split-Path $script:ProjectPath -Leaf }
+    $star = ""; if ($script:Dirty) { $star = " *" }
+    $window.Title = "$AppName - $name$star"
+}
+function Mark-Dirty { if ($script:Loading) { return }; if (-not $script:Dirty) { $script:Dirty = $true; Update-WindowTitle } }
+
+function Update-PwdLabel {
+    if ($script:Exam.PasswordHash) { $lblPwd.Text = "A password is set. Type a new one in both boxes only if you want to change it." }
+    else { $lblPwd.Text = "No password set yet. Type it in both boxes (at least 6 characters). Only a fingerprint of it is stored." }
+}
+
+function Format-QItem([int]$i, $labels) {
+    $q = $script:Exam.Questions[$i]
+    $tn = $TypeNames[[Math]::Max(0, [Array]::IndexOf($TypeCodes, $q.Type))] -replace ' \(text answer\)', ''
+    $indent = ""; if (-not ($i -eq 0 -or $q.NewMain)) { $indent = "      " }
+    return ("{0}{1}  {2}   -  {3}, {4} marks" -f $indent, $labels[$i], (Get-QShortTitle $q 40), $tn, $q.Marks)
+}
+function Update-Total {
+    $sum = 0; $bad = $false
+    foreach ($q in $script:Exam.Questions) { $mk = 0; if ([int]::TryParse([string]$q.Marks, [ref]$mk)) { $sum += $mk } else { $bad = $true } }
+    $mains = (Get-MainGroups).Count
+    $txt = "{0} main question(s), {1} part(s), {2} marks in total" -f $mains, $script:Exam.Questions.Count, $sum
+    if ($bad) { $txt += "  (some marks are not numbers)" }
+    $lblTotal.Text = $txt
+}
+
+# ---- copy between the screen and the model ----
+function Save-CurrentQuestion {
+    if ($script:Loading) { return }
+    $i = $script:CurIndex
+    if ($i -lt 0 -or $i -ge $script:Exam.Questions.Count) { return }
+    try { [void]$dgTests.CommitEdit([System.Windows.Controls.DataGridEditingUnit]::Row, $true) } catch { }
+    $q = $script:Exam.Questions[$i]
+    $q.Title   = $txtQTitle.Text.Trim()
+    $q.Text    = $txtQText.Text
+    if ($cmbType.SelectedIndex -ge 0) { $q.Type = $TypeCodes[$cmbType.SelectedIndex] }
+    $q.Marks   = $txtMarks.Text.Trim()
+    $q.CO      = $cmbCO.Text.Trim()
+    if ($cmbBloom.SelectedIndex -ge 0) { $q.Bloom = $BloomLevels[$cmbBloom.SelectedIndex] }
+    $q.Starter = $txtStarter.Text
+    $q.NewMain = ($i -eq 0) -or [bool]$chkNewMain.IsChecked
+}
+function Update-TypeDependent([string]$type) {
+    $isText = ($type -eq "text")
+    $dgTests.IsEnabled = -not $isText
+    $btnDefaultStarter.IsEnabled = -not $isText
+    if ($isText) {
+        $lblTests.Text = "Theory questions are marked by hand - test cases are not used."
+        $lblStarter.Text = "Answer template  (optional - e.g. headings the student fills in)"
+    } else {
+        $lblTests.Text = "Each row: the input the program reads, and the output it must print. Double-click a cell to edit (Enter adds a new line). Test cases stay in YOUR exam file - they are never copied into the student room or the question paper."
+        if ($type -eq "java") { $lblStarter.Text = "Starter code  (must contain  public class Name  - the file is named after it)" }
+        else { $lblStarter.Text = "Starter code  (the student's answer file starts with this)" }
+    }
+}
+function Load-Question([int]$i) {
+    $script:Loading = $true
+    try {
+        if ($i -lt 0 -or $i -ge $script:Exam.Questions.Count) {
+            $grpQuestion.IsEnabled = $false; $grpQuestion.Header = "Question  (add a question on the left)"
+            $txtQTitle.Text = ""; $txtQText.Text = ""; $txtMarks.Text = ""; $cmbCO.Text = ""; $cmbBloom.SelectedIndex = -1; $txtStarter.Text = ""
+            $cmbType.SelectedIndex = -1; $dgTests.ItemsSource = $null; $chkNewMain.IsChecked = $false
+        } else {
+            $q = $script:Exam.Questions[$i]
+            $labels = Get-QLabels
+            $grpQuestion.IsEnabled = $true; $grpQuestion.Header = ("Question " + $labels[$i])
+            $txtQTitle.Text = $q.Title; $txtQText.Text = $q.Text; $txtMarks.Text = [string]$q.Marks; $cmbCO.Text = $q.CO
+            $cmbBloom.SelectedIndex = Get-BloomIndex $q.Bloom
+            $txtStarter.Text = $q.Starter
+            $cmbType.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($TypeCodes, $q.Type))
+            $dgTests.ItemsSource = $q.Tests
+            $chkNewMain.IsChecked = ($i -eq 0) -or [bool]$q.NewMain
+            $chkNewMain.IsEnabled = ($i -ne 0)
+            Update-TypeDependent $q.Type
+        }
+    } finally { $script:Loading = $false }
+}
+function Refresh-List([int]$select) {
+    $script:Loading = $true
+    try {
+        $lstQuestions.Items.Clear()
+        $labels = Get-QLabels
+        for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
+            $item = New-Object System.Windows.Controls.ListBoxItem
+            $item.Content = Format-QItem $i $labels
+            $item.Padding = New-Object System.Windows.Thickness(4, 3, 4, 3)
+            if ($i -eq 0 -or $script:Exam.Questions[$i].NewMain) { $item.FontWeight = [System.Windows.FontWeights]::SemiBold }
+            [void]$lstQuestions.Items.Add($item)
+        }
+        if ($select -ge $script:Exam.Questions.Count) { $select = $script:Exam.Questions.Count - 1 }
+        $lstQuestions.SelectedIndex = $select
+        $script:CurIndex = $select
+    } finally { $script:Loading = $false }
+    Load-Question $script:CurIndex
+    Update-Total
+}
+function Refresh-AllItems {
+    $labels = Get-QLabels
+    for ($i = 0; $i -lt $lstQuestions.Items.Count; $i++) {
+        $lstQuestions.Items[$i].Content = Format-QItem $i $labels
+        if ($i -eq 0 -or $script:Exam.Questions[$i].NewMain) { $lstQuestions.Items[$i].FontWeight = [System.Windows.FontWeights]::SemiBold }
+        else { $lstQuestions.Items[$i].FontWeight = [System.Windows.FontWeights]::Normal }
+    }
+    if ($script:CurIndex -ge 0) { $grpQuestion.Header = ("Question " + $labels[$script:CurIndex]) }
+    Update-Total
+}
+
+# ---- whole exam <-> screen ----
+function Show-Exam {
+    $script:Loading = $true
+    try {
+        $e = $script:Exam
+        $txtTitle.Text = $e.Title; $txtSubject.Text = $e.SubjectCode; $txtInstitution.Text = $e.Institution
+        $cmbExits.SelectedIndex = [Math]::Min(4, [Math]::Max(0, [int]$e.MaxExits - 1))
+        $pwd1.Password = ""; $pwd2.Password = ""
+        $txtUniversity.Text = $e.University; $txtInstitute.Text = $e.Institute; $txtExamName.Text = $e.ExamName
+        $txtSubjectName.Text = $e.SubjectName; $txtDate.Text = $e.Date; $txtSemester.Text = $e.Semester
+        $txtTime.Text = $e.Time; $txtSet.Text = $e.SetName; $txtInstructions.Text = $e.Instructions
+        for ($i = 0; $i -lt 6; $i++) { $WbBoxes[$i].Text = [string]$e.BloomWeightage[$i] }
+        $cmbCOCount.SelectedIndex = [Math]::Min(9, [Math]::Max(0, [int]$e.COCount - 1))
+        Fill-COItems
+    } finally { $script:Loading = $false }
+    Update-PwdLabel
+    $script:CurIndex = -1
+    Refresh-List 0
+    $script:Dirty = $false; Update-WindowTitle
+}
+function Read-ExamDetails {
+    $e = $script:Exam
+    $e.Title = $txtTitle.Text.Trim(); $e.SubjectCode = $txtSubject.Text.Trim(); $e.Institution = $txtInstitution.Text.Trim()
+    $e.MaxExits = [int]$cmbExits.SelectedIndex + 1
+    $e.University = $txtUniversity.Text.Trim(); $e.Institute = $txtInstitute.Text.Trim(); $e.ExamName = $txtExamName.Text.Trim()
+    $e.SubjectName = $txtSubjectName.Text.Trim(); $e.Date = $txtDate.Text.Trim(); $e.Semester = $txtSemester.Text.Trim()
+    $e.Time = $txtTime.Text.Trim(); $e.SetName = $txtSet.Text.Trim(); $e.Instructions = $txtInstructions.Text
+    $w = @(); for ($i = 0; $i -lt 6; $i++) { $v = 0; [void][int]::TryParse($WbBoxes[$i].Text.Trim().TrimEnd('%'), [ref]$v); $w += $v }
+    $e.BloomWeightage = $w
+    $e.COCount = [int]$cmbCOCount.SelectedIndex + 1
+}
+# Small modal window asking for a password. Returns the text, or $null if cancelled.
+function Ask-Password([string]$message) {
+    [xml]$px = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Faculty password" SizeToContent="Height" Width="440" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
+        FontFamily="Segoe UI" FontSize="13" Background="White" ShowInTaskbar="False">
+  <StackPanel Margin="16">
+    <TextBlock x:Name="pMsg" TextWrapping="Wrap" Margin="0,0,0,10"/>
+    <PasswordBox x:Name="pBox" Padding="4,4"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+      <Button x:Name="pOk" Content="OK" Width="80" IsDefault="True" Margin="0,0,8,0" Padding="0,4"/>
+      <Button x:Name="pCancel" Content="Cancel" Width="80" IsCancel="True" Padding="0,4"/>
+    </StackPanel>
+  </StackPanel>
+</Window>
+"@
+    $pw = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $px))
+    $owner = $window; if ($script:EvWin -and $script:EvWin.IsVisible) { $owner = $script:EvWin }
+    if ($owner -and $owner.IsVisible) { $pw.Owner = $owner } else { $pw.WindowStartupLocation = "CenterScreen" }
+    $pw.FindName("pMsg").Text = $message
+    $box = $pw.FindName("pBox")
+    $result = @{ Value = $null }        # shared object: $script: inside GetNewClosure() would point elsewhere
+    $pw.FindName("pOk").Add_Click({ $result.Value = $box.Password; $pw.DialogResult = $true }.GetNewClosure())
+    $pw.Add_ContentRendered({ [void]$box.Focus() }.GetNewClosure())
+    [void]$pw.ShowDialog()
+    return $result.Value
+}
+# Ask for the faculty password (checked against the stored fingerprint). Returns it, or $null.
+function Get-FacultyPassword([string]$why) {
+    for ($try = 1; $try -le 3; $try++) {
+        $msg = $why; if ($try -gt 1) { $msg = "Wrong password - try again (check Caps Lock).`r`n`r`n" + $why }
+        $p = Ask-Password $msg
+        if ($null -eq $p) { return $null }
+        if ((Get-Sha256 $p.Trim()) -eq $script:Exam.PasswordHash) { return $p.Trim() }
+    }
+    [void](Show-Msg "Wrong password three times." "Warning")
+    return $null
+}
+# Make sure the exam has its key pair (needs the faculty password the first time).
+function Ensure-ExamKeys {
+    if ($script:Exam.KeyPublic -and $script:Exam.KeyPrivate) { return $true }
+    $pw = Get-FacultyPassword "Type the faculty password once more. It protects the key that opens the students' sealed submissions."
+    if (-not $pw) { return $false }
+    New-ExamKeyPair $pw
+    $script:Dirty = $true; Update-WindowTitle
+    return $true
+}
+
+# Take a new password from the boxes (if typed). Returns $false if there is a problem.
+function Apply-Password {
+    $p1 = $pwd1.Password; $p2 = $pwd2.Password
+    if (-not $p1 -and -not $p2) { return $true }
+    if ($p1 -ne $p2) { [void](Show-Msg "The two password boxes do not match. Type the same password in both." "Warning"); return $false }
+    if ($p1.Trim().Length -lt 6) { [void](Show-Msg "The faculty password must have at least 6 characters." "Warning"); return $false }
+    if ($script:Exam.KeyPrivate -and $script:Exam.PasswordHash -and ((Get-Sha256 $p1.Trim()) -ne $script:Exam.PasswordHash)) {
+        # changing the password: the key that opens sealed submissions must be re-locked with the new one
+        $old = Get-FacultyPassword "You are changing the faculty password. Type the CURRENT password, so the key that opens already-sealed submissions can be moved to the new password."
+        if (-not $old) { return $false }
+        $priv = Unprotect-WithPassword $script:Exam.KeyPrivate $old
+        if (-not $priv) { [void](Show-Msg "The stored key could not be opened - the password was not changed." "Error"); return $false }
+        $script:Exam.KeyPrivate = Protect-WithPassword $priv $p1.Trim()
+    }
+    elseif (-not $script:Exam.KeyPublic) { New-ExamKeyPair $p1.Trim() }
+    $script:Exam.PasswordHash = Get-Sha256 $p1.Trim()       # the room ignores stray spaces too
+    $script:Loading = $true; $pwd1.Password = ""; $pwd2.Password = ""; $script:Loading = $false
+    Update-PwdLabel
+    $script:Dirty = $true; Update-WindowTitle
+    return $true
+}
+
+# ---- project file (what the faculty saves: includes test cases) ----
+function ConvertTo-ProjectJson {
+    $qs = @()
+    foreach ($q in $script:Exam.Questions) {
+        $mk = 0; [void][int]::TryParse([string]$q.Marks, [ref]$mk)
+        $tests = @()
+        foreach ($t in $q.Tests) { if ($t.Input -or $t.Expected) { $tests += [ordered]@{ Input = [string]$t.Input; Expected = [string]$t.Expected } } }
+        $qs += [ordered]@{ NewMain = [bool]$q.NewMain; Title = $q.Title; Text = $q.Text; Type = $q.Type; Marks = $mk; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Tests = $tests }
+    }
+    $e = $script:Exam
+    $o = [ordered]@{
+        Format = "ExamRoomBuilder/2"; Title = $e.Title; SubjectCode = $e.SubjectCode
+        Institution = $e.Institution; FacultyPasswordHash = $e.PasswordHash; MaxExits = $e.MaxExits
+        Paper = [ordered]@{
+            University = $e.University; Institute = $e.Institute; ExamName = $e.ExamName; SubjectName = $e.SubjectName
+            Date = $e.Date; Semester = $e.Semester; Time = $e.Time; SetName = $e.SetName
+            Instructions = @(([string]$e.Instructions -split "`r?`n") | Where-Object { $_.Trim() })
+            BloomWeightage = @($e.BloomWeightage); COCount = $e.COCount
+        }
+        SubmissionKey = [ordered]@{ Public = $e.KeyPublic; PrivateProtected = $e.KeyPrivate }
+        Questions = $qs; LastGenerated = $e.LastGenerated
+    }
+    return ($o | ConvertTo-Json -Depth 8)
+}
+function Import-Project([string]$path) {
+    $o = [System.IO.File]::ReadAllText($path) | ConvertFrom-Json
+    if (-not $o -or -not ($o.PSObject.Properties.Name -contains "Questions")) { throw "This file is not an exam made with $AppName." }
+    $e = New-ExamModel
+    $e.Title = [string]$o.Title; $e.SubjectCode = [string]$o.SubjectCode; $e.Institution = [string]$o.Institution
+    $e.PasswordHash = [string]$o.FacultyPasswordHash
+    $mx = 3; try { $mx = [int]$o.MaxExits } catch { }; if ($mx -lt 1 -or $mx -gt 5) { $mx = 3 }; $e.MaxExits = $mx
+    $e.LastGenerated = $o.LastGenerated
+    if ($o.SubmissionKey) { $e.KeyPublic = [string]$o.SubmissionKey.Public; $e.KeyPrivate = [string]$o.SubmissionKey.PrivateProtected }
+    if ($o.Paper) {
+        $p = $o.Paper
+        foreach ($k in "University", "Institute", "ExamName", "SubjectName", "Date", "Semester", "Time", "SetName") { if ($null -ne $p.$k) { $e[$k] = [string]$p.$k } }
+        if ($p.Instructions) { $e.Instructions = (@($p.Instructions) -join "`r`n") }
+        if ($p.BloomWeightage -and @($p.BloomWeightage).Count -eq 6) { $e.BloomWeightage = @($p.BloomWeightage | ForEach-Object { [int]$_ }) }
+        if ($p.COCount) { $e.COCount = [Math]::Min(10, [Math]::Max(1, [int]$p.COCount)) }
+    }
+    foreach ($jq in @($o.Questions)) {
+        if ($null -eq $jq) { continue }
+        $tl = New-TestList
+        foreach ($jt in @($jq.Tests)) { if ($null -ne $jt) { $tc = New-Object ExamRoom.TestCase; $tc.Input = [string]$jt.Input; $tc.Expected = [string]$jt.Expected; $tl.Add($tc) } }
+        $type = ([string]$jq.Type).ToLower(); if ($TypeCodes -notcontains $type) { $type = "text" }
+        # older exam files have no NewMain: every question was its own main question
+        $nm = $true; if ($jq.PSObject.Properties.Name -contains "NewMain") { $nm = [bool]$jq.NewMain }
+        $bi = Get-BloomIndex $jq.Bloom; $bloom = "Apply"; if ($bi -ge 0) { $bloom = $BloomLevels[$bi] }
+        [void]$e.Questions.Add(@{ NewMain = $nm; Title = [string]$jq.Title; Text = [string]$jq.Text; Type = $type; Marks = [string]$jq.Marks
+                                  CO = [string]$jq.CO; Bloom = $bloom; Starter = [string]$jq.Starter; Tests = $tl })
+    }
+    return $e
+}
+function Save-Project([bool]$askPath) {
+    Save-CurrentQuestion; Read-ExamDetails
+    if (-not (Apply-Password)) { return $false }
+    $path = $script:ProjectPath
+    if ($askPath -or -not $path) {
+        $dlg = New-Object Microsoft.Win32.SaveFileDialog
+        $dlg.Filter = "Exam files (*.exam.json)|*.exam.json|All files (*.*)|*.*"
+        $base = (($script:Exam.SubjectCode + " " + $script:Exam.Title) -replace '[^A-Za-z0-9]+', '_').Trim('_'); if (-not $base) { $base = "New_exam" }
+        $dlg.FileName = $base + ".exam.json"
+        if ($script:ProjectPath) { $dlg.InitialDirectory = Split-Path $script:ProjectPath -Parent }
+        if ($dlg.ShowDialog($window) -ne $true) { return $false }
+        $path = $dlg.FileName
+    }
+    [System.IO.File]::WriteAllText($path, (ConvertTo-ProjectJson), $Utf8NoBom)
+    $script:ProjectPath = $path; $script:Dirty = $false; Update-WindowTitle
+    Set-Status ("Saved: " + $path)
+    return $true
+}
+# Ask to save unsaved changes. Returns $false if the user cancelled.
+function Confirm-Discard {
+    Save-CurrentQuestion
+    if (-not $script:Dirty) { return $true }
+    $r = Show-Msg "This exam has unsaved changes. Save them first?" "Question" "YesNoCancel"
+    if ($r -eq "Cancel") { return $false }
+    if ($r -eq "Yes") { return (Save-Project $false) }
+    return $true
+}
+
+# ---- checks before generating ----
+function Get-QuestionProblems([bool]$forPaper) {
+    $errs = @()
+    if ($script:Exam.Questions.Count -eq 0) { $errs += "The exam has no questions." }
+    $labels = Get-QLabels
+    $classes = @{}
+    for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
+        $q = $script:Exam.Questions[$i]; $tag = $labels[$i]
+        if (-not ([string]$q.Text).Trim()) { $errs += "$tag has no question text." }
+        $mk = 0
+        if (-not [int]::TryParse([string]$q.Marks, [ref]$mk) -or $mk -lt 1 -or $mk -gt 1000) { $errs += "$tag : marks must be a whole number from 1 to 1000." }
+        if ($forPaper) {
+            $cm = [regex]::Match([string]$q.CO, '^\s*CO\s*(\d+)\s*$', 'IgnoreCase')
+            if (-not $cm.Success -or [int]$cm.Groups[1].Value -lt 1 -or [int]$cm.Groups[1].Value -gt $script:Exam.COCount) { $errs += "$tag : CO must be one of CO1 to CO$($script:Exam.COCount)." }
+            if ((Get-BloomIndex $q.Bloom) -lt 0) { $errs += "$tag : choose a Bloom level." }
+        } elseif ($q.Type -eq "java") {
+            $cls = Get-JavaClass $q.Starter
+            if (-not $cls) { $errs += "$tag (Java): the starter code needs a 'public class Name' (use 'Insert default starter code')." }
+            elseif ($classes.ContainsKey($cls)) { $errs += "$tag (Java): class name '$cls' is also used by $($classes[$cls]) - each Java question needs its own class name." }
+            else { $classes[$cls] = $tag }
+        }
+    }
+    return ,$errs
+}
+function Get-ExamProblems {
+    $errs = @()
+    if (-not $script:Exam.Title) { $errs += "The exam has no title (Exam room tab)." }
+    if (-not $script:Exam.PasswordHash) { $errs += "No faculty password is set (it is needed to unlock locked exams and to evaluate)." }
+    $errs += Get-QuestionProblems $false
+    return ,$errs
+}
+function Get-PaperProblems {
+    $errs = @()
+    if (-not $script:Exam.University) { $errs += "University is empty (Question paper tab)." }
+    if (-not $script:Exam.ExamName) { $errs += "Examination is empty (Question paper tab)." }
+    if (-not $script:Exam.SubjectCode) { $errs += "Subject code is empty (Exam room tab)." }
+    if (-not $script:Exam.SubjectName) { $errs += "Subject name is empty (Question paper tab)." }
+    $errs += Get-QuestionProblems $true
+    return ,$errs
+}
+
+# After a "please fix" message: open the tab with the first empty required field and put the cursor in it.
+function Show-FirstMissing([bool]$forPaper) {
+    $e = $script:Exam
+    $target = $null; $tab = $null
+    if ($forPaper) {
+        if (-not $e.University) { $target = $txtUniversity; $tab = $tabPaper }
+        elseif (-not $e.ExamName) { $target = $txtExamName; $tab = $tabPaper }
+        elseif (-not $e.SubjectCode) { $target = $txtSubject; $tab = $tabRoom }
+        elseif (-not $e.SubjectName) { $target = $txtSubjectName; $tab = $tabPaper }
+    } else {
+        if (-not $e.Title) { $target = $txtTitle; $tab = $tabRoom }
+        elseif (-not $e.PasswordHash) { $target = $pwd1; $tab = $tabRoom }
+    }
+    if ($tab) {
+        $tab.IsSelected = $true
+        # focus after the tab has drawn its contents
+        [void]$window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Input, [Action]{ [void]$target.Focus() }.GetNewClosure())
+    }
+}
+
+function Write-TextFile([string]$path, [string[]]$lines) { [System.IO.File]::WriteAllText($path, (($lines -join "`r`n") + "`r`n"), $Utf8NoBom) }
+
+# ======================================================================
+#  QUESTION PAPER (.docx in the GMIU Set A layout, PDF via Word)
+#  A4, margins L1440 R849 T142 B0 twips; header Century Schoolbook bold
+#  16/12 pt; question text Times New Roman 12 pt justified; faculty table
+#  658|563|5995|1003|710|629 with borders; student table 658|563|7167|1260.
+# ======================================================================
+$CSFont = "Century Schoolbook"
+function X-Esc([string]$s) {
+    if ($null -eq $s) { return "" }
+    $s = ($s -replace "`t", " ") -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', ''
+    return $s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace('"', "&quot;")
+}
+function X-Run([string]$text, [string]$font, [int]$size, [bool]$bold) {
+    $rpr = ""
+    if ($font) { $rpr += '<w:rFonts w:ascii="' + $font + '" w:hAnsi="' + $font + '" w:cs="Times New Roman"/>' }
+    if ($bold) { $rpr += '<w:b/><w:bCs/>' }
+    $rpr += '<w:sz w:val="' + $size + '"/><w:szCs w:val="' + $size + '"/>'
+    return '<w:r><w:rPr>' + $rpr + '</w:rPr><w:t xml:space="preserve">' + (X-Esc $text) + '</w:t></w:r>'
+}
+# $o keys: num, tab, before, after, line, indLeft, jc   (Word needs this element order)
+function X-Para([string]$runs, [hashtable]$o = @{}) {
+    $p = ""
+    if ($o.num) { $p += '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>' }
+    if ($o.tab) { $p += '<w:tabs><w:tab w:val="left" w:pos="' + $o.tab + '"/></w:tabs>' }
+    if ($o.before -or $o.after -or $o.line) {
+        $p += '<w:spacing'
+        if ($o.before) { $p += ' w:before="' + $o.before + '"' }
+        if ($o.after) { $p += ' w:after="' + $o.after + '"' }
+        if ($o.line) { $p += ' w:line="' + $o.line + '" w:lineRule="auto"' }
+        $p += '/>'
+    }
+    if ($o.indLeft) { $p += '<w:ind w:left="' + $o.indLeft + '"/>' }
+    if ($o.jc) { $p += '<w:jc w:val="' + $o.jc + '"/>' }
+    return '<w:p><w:pPr>' + $p + '</w:pPr>' + $runs + '</w:p>'
+}
+function X-Cell([int]$w, [bool]$vCenter, [string]$content) {
+    $va = ""; if ($vCenter) { $va = '<w:vAlign w:val="center"/>' }
+    if (-not $content) { $content = '<w:p/>' }
+    return '<w:tc><w:tcPr><w:tcW w:w="' + $w + '" w:type="dxa"/>' + $va + '</w:tcPr>' + $content + '</w:tc>'
+}
+function X-Row([string[]]$cells) { return '<w:tr>' + ($cells -join '') + '</w:tr>' }
+function X-Table([int[]]$widths, [int]$total, $indent, [bool]$borders, [string[]]$rows) {
+    $t = '<w:tbl><w:tblPr><w:tblW w:w="' + $total + '" w:type="dxa"/>'
+    if ($null -ne $indent) { $t += '<w:tblInd w:w="' + $indent + '" w:type="dxa"/>' }
+    if ($borders) {
+        $t += '<w:tblBorders>'
+        foreach ($s in "top", "left", "bottom", "right", "insideH", "insideV") { $t += '<w:' + $s + ' w:val="single" w:sz="4" w:space="0" w:color="auto"/>' }
+        $t += '</w:tblBorders>'
+    }
+    $t += '<w:tblLayout w:type="fixed"/><w:tblLook w:val="01E0" w:firstRow="1" w:lastRow="1" w:firstColumn="1" w:lastColumn="1" w:noHBand="0" w:noVBand="0"/></w:tblPr><w:tblGrid>'
+    foreach ($w in $widths) { $t += '<w:gridCol w:w="' + $w + '"/>' }
+    return $t + '</w:tblGrid>' + ($rows -join '') + '</w:tbl>'
+}
+function X-CPara([string]$text, [string]$font, [bool]$bold) { return X-Para (X-Run $text $font 24 $bold) @{ jc = "center" } }
+function X-QText([string]$text, $afterLast) {
+    $lines = @(([string]$text).TrimEnd() -split "`r?`n")
+    $out = ""
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $o = @{ jc = "both" }; if ($i -eq $lines.Count - 1 -and $afterLast) { $o.after = $afterLast }
+        $out += X-Para (X-Run $lines[$i] "" 24 $false) $o
+    }
+    return $out
+}
+function Get-COMarks {
+    $n = [Math]::Max(1, [int]$script:Exam.COCount); $v = @(0) * $n
+    foreach ($q in $script:Exam.Questions) {
+        $cm = [regex]::Match([string]$q.CO, '(\d+)')
+        if ($cm.Success) { $k = [int]$cm.Groups[1].Value; if ($k -ge 1 -and $k -le $n) { $v[$k - 1] += [int]$q.Marks } }
+    }
+    return ,$v
+}
+function Get-BloomMarks {
+    $v = @(0, 0, 0, 0, 0, 0)
+    foreach ($q in $script:Exam.Questions) { $bi = Get-BloomIndex $q.Bloom; if ($bi -ge 0) { $v[$bi] += [int]$q.Marks } }
+    return ,$v
+}
+
+function Build-PaperXml([bool]$faculty) {
+    $e = $script:Exam
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((X-Para "" @{ after = 120; jc = "center" }))
+    [void]$sb.Append((X-Para (X-Run $e.University $CSFont 32 $true) @{ after = 120; jc = "center" }))
+    foreach ($line in @($e.Institute, $e.ExamName)) { if ($line) { [void]$sb.Append((X-Para (X-Run $line $CSFont 24 $true) @{ line = 276; jc = "center" })) } }
+    [void]$sb.Append((X-Para "" @{ line = 276; jc = "center" }))
+
+    $total = 0; foreach ($q in $e.Questions) { $total += [int]$q.Marks }
+    $info = @(
+        @("Enrollment No.:___________________", ""),
+        @(("Subject Code: " + $e.SubjectCode), ("Date: " + $e.Date)),
+        @(("Subject Name: " + $e.SubjectName), ("Semester: " + $e.Semester)),
+        @(("Time:" + $e.Time), ("Total Marks: " + $total)))
+    $rows = @()
+    foreach ($pair in $info) {
+        $l = X-Para (X-Run $pair[0] $CSFont 24 $true) @{ line = 276 }
+        $r = if ($pair[1]) { X-Para (X-Run $pair[1] $CSFont 24 $true) @{ line = 276 } } else { X-Para "" @{ line = 276 } }
+        $rows += X-Row @((X-Cell 6588 $false $l), (X-Cell 3245 $false $r))
+    }
+    [void]$sb.Append((X-Table @(6588, 3245) 9833 $null $false $rows))
+
+    $ins = @(([string]$e.Instructions -split "`r?`n") | Where-Object { $_.Trim() })
+    if ($ins.Count) {
+        [void]$sb.Append((X-Para (X-Run " Instructions:" $CSFont 24 $true) @{ line = 276; jc = "both" }))
+        foreach ($i in $ins) { [void]$sb.Append((X-Para (X-Run $i.Trim() $CSFont 24 $true) @{ num = $true; tab = 1080; line = 276 })) }
+    }
+    [void]$sb.Append((X-Para "" @{ tab = 1080; indLeft = 1080 }))
+
+    $groups = Get-MainGroups
+    $rows = @()
+    # column widths = the table grid of the GMIU Set A paper (CO column is 710 so "CO1" fits on one line)
+    if ($faculty) { $w = @(658, 563, 5995, 1003, 710, 629) } else { $w = @(658, 563, 7167, 1260) }
+    if ($faculty) {
+        $rows += X-Row @((X-Cell $w[0] $false ""), (X-Cell $w[1] $false ""), (X-Cell $w[2] $false ""),
+                         (X-Cell $w[3] $false (X-CPara "Marks" $CSFont $true)), (X-Cell $w[4] $true (X-CPara "CO" $CSFont $true)),
+                         (X-Cell $w[5] $false (X-CPara "BL" $CSFont $true)))
+    } else {
+        $rows += X-Row @((X-Cell $w[0] $false ""), (X-Cell $w[1] $false ""), (X-Cell $w[2] $false ""), (X-Cell $w[3] $false (X-CPara "Marks" $CSFont $true)))
+    }
+    for ($gi = 0; $gi -lt $groups.Count; $gi++) {
+        $parts = $groups[$gi]
+        for ($pi = 0; $pi -lt $parts.Count; $pi++) {
+            $q = $parts[$pi]
+            $ql = ""; if ($pi -eq 0) { $ql = "Q." + ($gi + 1) }
+            $pl = ""; if ($parts.Count -gt 1) { $pl = "(" + [char](97 + $pi) + ")" }
+            $mk = "{0:00}" -f [int]$q.Marks
+            if ($faculty) {
+                $bi = Get-BloomIndex $q.Bloom; $bl = ""; if ($bi -ge 0) { $bl = $BloomCodes[$bi] }
+                $rows += X-Row @((X-Cell $w[0] $false (X-CPara $ql $CSFont $true)), (X-Cell $w[1] $false (X-CPara $pl $CSFont $true)),
+                                 (X-Cell $w[2] $false (X-QText $q.Text $null)), (X-Cell $w[3] $true (X-CPara $mk $CSFont $true)),
+                                 (X-Cell $w[4] $true (X-CPara ([string]$q.CO).Trim().ToUpper() "" $false)), (X-Cell $w[5] $true (X-CPara $bl "" $false)))
+            } else {
+                $rows += X-Row @((X-Cell $w[0] $false (X-CPara $ql $CSFont $true)), (X-Cell $w[1] $false (X-CPara $pl $CSFont $true)),
+                                 (X-Cell $w[2] $false (X-QText $q.Text 240)), (X-Cell $w[3] $true (X-CPara $mk $CSFont $true)))
+            }
+        }
+    }
+    if ($faculty) { [void]$sb.Append((X-Table $w 9558 $null $true $rows)) } else { [void]$sb.Append((X-Table $w 9648 $null $false $rows)) }
+
+    if ($faculty) {
+        [void]$sb.Append((X-Para "")); [void]$sb.Append((X-Para ""))
+        [void]$sb.Append((X-Para (X-Run "CO and Marks Distribution (this paper):" "" 24 $true)))
+        $n = [Math]::Max(1, [int]$e.COCount); $colw = [int][Math]::Floor((1404 * 6) / $n)
+        $co = Get-COMarks
+        $r1 = @(X-Cell 1841 $false (X-CPara "CO" "" $true)); $r2 = @(X-Cell 1841 $false (X-CPara "Marks" "" $true)); $widths = @(1841)
+        for ($i = 0; $i -lt $n; $i++) {
+            $widths += $colw
+            $r1 += X-Cell $colw $false (X-CPara ("CO" + ($i + 1)) "" $true)
+            $val = "--"; if ($co[$i] -gt 0) { $val = [string]$co[$i] }
+            $r2 += X-Cell $colw $false (X-CPara $val "" $false)
+        }
+        [void]$sb.Append((X-Table $widths (($widths | Measure-Object -Sum).Sum) (-432) $true @((X-Row $r1), (X-Row $r2))))
+
+        [void]$sb.Append((X-Para ""))
+        [void]$sb.Append((X-Para (X-Run "Bloom's Taxonomy and Marks Distribution (this paper):" "" 24 $true)))
+        $bw = @(2520, 820, 1403, 1403, 1403, 1403, 1403)
+        $bm = Get-BloomMarks
+        $h = @(X-Cell $bw[0] $false (X-CPara "Bloom's Taxonomy" "" $true))
+        $wt = @(X-Cell $bw[0] $false (X-CPara "% Weightage As per Syllabus" "" $true))
+        $mkRow = @(X-Cell $bw[0] $false (X-CPara "Marks (This Paper)" "" $true))
+        for ($i = 0; $i -lt 6; $i++) {
+            $h += X-Cell $bw[$i + 1] $true (X-CPara $BloomCodes[$i] "" $true)
+            $wt += X-Cell $bw[$i + 1] $true (X-CPara ([string]$e.BloomWeightage[$i] + "%") "" $false)
+            $mkRow += X-Cell $bw[$i + 1] $true (X-CPara ([string]$bm[$i]) "" $false)
+        }
+        [void]$sb.Append((X-Table $bw (($bw | Measure-Object -Sum).Sum) (-522) $true @((X-Row $h), (X-Row $wt), (X-Row $mkRow))))
+    }
+    [void]$sb.Append((X-Para ""))
+
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`r`n" +
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' +
+        $sb.ToString() +
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="142" w:right="849" w:bottom="0" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr></w:body></w:document>'
+}
+
+$DocxParts = [ordered]@{
+    "[Content_Types].xml" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`r`n" + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>'
+    "_rels/.rels" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`r`n" + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+    "word/_rels/document.xml.rels" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`r`n" + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>'
+    "word/styles.xml" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`r`n" + '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:eastAsia="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>'
+    "word/numbering.xml" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`r`n" + '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1080" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Century Schoolbook" w:hAnsi="Century Schoolbook"/><w:b/><w:sz w:val="24"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+}
+function Write-Docx([string]$path, [bool]$faculty) {
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+    $zip = [System.IO.Compression.ZipFile]::Open($path, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $parts = [ordered]@{}; foreach ($k in $DocxParts.Keys) { $parts[$k] = $DocxParts[$k] }
+        $parts["word/document.xml"] = Build-PaperXml $faculty
+        foreach ($k in $parts.Keys) {
+            $entry = $zip.CreateEntry($k, [System.IO.Compression.CompressionLevel]::Optimal)
+            $sw = New-Object System.IO.StreamWriter($entry.Open(), $Utf8NoBom)
+            try { $sw.Write($parts[$k]) } finally { $sw.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+}
+function Get-PaperFileStem([bool]$faculty) {
+    $who = "Students"; if ($faculty) { $who = "Faculty" }
+    $subj = (($script:Exam.SubjectCode + " " + $script:Exam.SubjectName).Trim())
+    $stem = "$subj Question Paper $who"
+    if ($script:Exam.SetName) { $stem += " Set " + $script:Exam.SetName }
+    return ($stem -replace '[\\/:*?"<>|]', '-').Trim()
+}
+# Writes both .docx files (and PDFs through Word if $pdf). Returns a summary hashtable.
+function Write-QuestionPapers([string]$dir, [bool]$pdf) {
+    $res = @{ Files = @(); PdfError = "" }
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $fd = Join-Path $dir ((Get-PaperFileStem $true) + ".docx")
+    $sd = Join-Path $dir ((Get-PaperFileStem $false) + ".docx")
+    Write-Docx $fd $true; Write-Docx $sd $false
+    $res.Files += $fd; $res.Files += $sd
+    if ($pdf) {
+        $word = $null
+        try {
+            $word = New-Object -ComObject Word.Application
+            $word.Visible = $false; $word.DisplayAlerts = 0
+            foreach ($d in @($fd, $sd)) {
+                $p = [System.IO.Path]::ChangeExtension($d, ".pdf")
+                $doc = $word.Documents.Open($d, $false, $true)
+                try { $doc.ExportAsFixedFormat($p, 17) } finally { $doc.Close($false) }
+                $res.Files += $p
+            }
+        } catch {
+            $res.PdfError = "The PDF could not be made with Microsoft Word (" + $_.Exception.Message + "). The .docx files are ready - open them in Word and use Save As PDF."
+        } finally {
+            if ($word) { try { $word.Quit() } catch { }; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) }
+        }
+    }
+    return $res
+}
+
+function Generate-Paper {
+    Save-CurrentQuestion; Read-ExamDetails
+    $errs = Get-PaperProblems
+    if ($errs.Count -gt 0) {
+        [void](Show-Msg ("Please fix these before generating the question paper:`r`n`r`n- " + ($errs -join "`r`n- ")) "Warning")
+        Show-FirstMissing $true
+        return
+    }
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = "Choose the folder where the question papers should be saved"
+    if ($script:LastOutDir -and (Test-Path -LiteralPath $script:LastOutDir)) { $dlg.SelectedPath = $script:LastOutDir }
+    elseif ($script:ProjectPath) { $dlg.SelectedPath = Split-Path $script:ProjectPath -Parent }
+    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $out = $dlg.SelectedPath; $script:LastOutDir = $out
+    $existing = @()
+    foreach ($f in @($true, $false)) { foreach ($ext in ".docx", ".pdf") { $p = Join-Path $out ((Get-PaperFileStem $f) + $ext); if (Test-Path -LiteralPath $p) { $existing += $p } } }
+    if ($existing.Count -gt 0) {
+        $r = Show-Msg ("These files already exist and will be REPLACED:`r`n`r`n" + ($existing -join "`r`n") + "`r`n`r`nContinue?") "Warning" "YesNo"
+        if ($r -ne "Yes") { return }
+    }
+    $window.Cursor = [System.Windows.Input.Cursors]::Wait
+    Set-Status "Making the question papers (Word is converting them to PDF)..."
+    try { $res = Write-QuestionPapers $out $true }
+    finally { $window.Cursor = $null }
+    $msg = "The question papers are ready:`r`n`r`n" + (($res.Files | ForEach-Object { "  " + (Split-Path $_ -Leaf) }) -join "`r`n")
+    if ($res.PdfError) { $msg += "`r`n`r`nNOTE: " + $res.PdfError }
+    $msg += "`r`n`r`nFolder: " + $out + "`r`n`r`nOpen the folder now?"
+    Set-Status ("Question papers saved in " + $out)
+    if ((Show-Msg $msg "Information" "YesNo") -eq "Yes") { Start-Process explorer.exe -ArgumentList ('"' + $out + '"') }
+}
+
+# ======================================================================
+#  EXAM ROOM
+# ======================================================================
+function Generate-Room {
+    Save-CurrentQuestion; Read-ExamDetails
+    if (-not (Apply-Password)) { return }
+    $errs = Get-ExamProblems
+    if ($errs.Count -gt 0) {
+        [void](Show-Msg ("Please fix these before generating the exam room:`r`n`r`n- " + ($errs -join "`r`n- ")) "Warning")
+        Show-FirstMissing $false
+        return
+    }
+    if (-not (Ensure-ExamKeys)) { return }       # the room seals submissions with this exam's key
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = "Choose the folder where the exam room should be created"
+    if ($script:LastOutDir -and (Test-Path -LiteralPath $script:LastOutDir)) { $dlg.SelectedPath = $script:LastOutDir }
+    elseif ($script:ProjectPath) { $dlg.SelectedPath = Split-Path $script:ProjectPath -Parent }
+    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $out = $dlg.SelectedPath; $script:LastOutDir = $out
+
+    $safe = (($script:Exam.SubjectCode + " " + $script:Exam.Title) -replace '[^A-Za-z0-9]+', '_').Trim('_')
+    if ($safe.Length -gt 50) { $safe = $safe.Substring(0, 50).Trim('_') }
+    if (-not $safe) { $safe = "Exam" }
+    $studentDir = Join-Path $out ($safe + "_StudentRoom")
+    $studentZip = $studentDir + ".zip"
+    $facultyDir = Join-Path $out ($safe + "_FacultyTools")
+    $existing = @($studentDir, $studentZip, $facultyDir | Where-Object { Test-Path -LiteralPath $_ })
+    if ($existing.Count -gt 0) {
+        $r = Show-Msg ("These already exist and will be REPLACED:`r`n`r`n" + ($existing -join "`r`n") + "`r`n`r`nAny student work or submissions inside them will be lost. Continue?") "Warning" "YesNo"
+        if ($r -ne "Yes") { return }
+        foreach ($x in $existing) { Remove-Item -LiteralPath $x -Recurse -Force }
+    }
+    $window.Cursor = [System.Windows.Input.Cursors]::Wait
+    try { [void](Build-ExamRoomFiles $studentDir $studentZip $facultyDir $safe) }
+    finally { $window.Cursor = $null }
+    $script:Dirty = $true; Update-WindowTitle
+
+    Set-Status ("Exam room generated in " + $out)
+    $r = Show-Msg ("The exam room is ready.`r`n`r`nFOR STUDENTS (copy to the lab PCs):`r`n  " + $studentDir + "`r`n  " + $studentZip +
+                   "`r`n`r`nFOR YOU ONLY (evaluate submissions):`r`n  " + $facultyDir +
+                   "`r`n`r`nOpen the folder now?") "Information" "YesNo"
+    if ($r -eq "Yes") { Start-Process explorer.exe -ArgumentList ('"' + $out + '"') }
+}
+
+# Writes the student room folder + zip and the faculty tools folder (no dialogs).
+function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$facultyDir, [string]$safe) {
+        # ---- the exam file the students get (NO test cases, only the password fingerprint) ----
+        $labels = Get-QLabels
+        $qs = @()
+        for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
+            $q = $script:Exam.Questions[$i]
+            $qs += [ordered]@{ Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Text = $q.Text; Type = $q.Type; Marks = [int]$q.Marks; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter }
+        }
+        $studentExam = [ordered]@{
+            Format = "ExamRoom-Student/2"; Title = $script:Exam.Title; SubjectCode = $script:Exam.SubjectCode
+            Institution = $script:Exam.Institution; FacultyPasswordHash = $script:Exam.PasswordHash
+            MaxExits = $script:Exam.MaxExits; SubmissionKey = $script:Exam.KeyPublic; Questions = $qs
+        }
+        $examJson = $studentExam | ConvertTo-Json -Depth 6
+        $total = 0; foreach ($q in $script:Exam.Questions) { $total += [int]$q.Marks }
+
+        # ---- student room ----
+        New-Item -ItemType Directory -Path $studentDir | Out-Null
+        Copy-Item -LiteralPath $TemplatePath -Destination (Join-Path $studentDir "ExamRoom.ps1")
+        [System.IO.File]::WriteAllText((Join-Path $studentDir "exam.json"), $examJson, $Utf8NoBom)
+        Write-TextFile (Join-Path $studentDir "Start_Exam.bat") @(
+            '@echo off',
+            'rem Opens the exam room in a MAXIMIZED PowerShell window.',
+            'start "Exam" /max powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0ExamRoom.ps1"')
+        $ins = @(("=" * 75), ("  " + $script:Exam.Title))
+        if ($script:Exam.SubjectCode) { $ins += ("  Subject code " + $script:Exam.SubjectCode) }
+        $ins += @(("=" * 75), "",
+            ("  This exam has " + $script:Exam.Questions.Count + " question part(s), " + $total + " marks in total."), "",
+            "HOW TO START",
+            "  Double-click  Start_Exam.bat . Enter your enrollment number and name.", "",
+            "EXAM RULES",
+            "  The exam window is maximized and kept on top. If you LEAVE it (Alt+Tab,",
+            "  another app or tab), your exam is LOCKED immediately: the window shows",
+            "  EXAM VIOLATION, it is reported to your faculty, and only the faculty can",
+            "  unlock it. Your answers so far are kept.", "",
+            "THE MENU",
+            "  Type a question NUMBER to read it and write your answer.",
+            "  R  run / test one of your answers (optional; needs the compiler installed)",
+            "  V  view all your answers      S  submit      Q  quit", "",
+            "WRITING AN ANSWER (full-screen editor inside the exam window)",
+            "  Arrow keys, Home/End, PgUp/PgDn   move the cursor",
+            "  type normally, Enter              new line (auto-indents)",
+            "  Tab indent     Ctrl+Z undo     Ctrl+K delete line     Ctrl+S save",
+            "  F1  show the question again       Esc  back to the menu",
+            "  Your answer is saved automatically whenever you pause typing.", "",
+            "SUBMITTING (FINAL)",
+            "  Choose S and type SUBMIT. This is your FINAL submission: your answers are",
+            "  sealed (encrypted) into  <enrollment>_<subject>.examsub  and this exam room",
+            "  then REMOVES itself from the PC. You cannot change anything afterwards.",
+            "  Hand the .examsub file to your faculty. It cannot be opened or changed.")
+        Write-TextFile (Join-Path $studentDir "STUDENT_INSTRUCTIONS.txt") $ins
+        Compress-Archive -Path (Join-Path $studentDir "*") -DestinationPath $studentZip -Force
+
+        # ---- faculty folder: the full exam (test cases + the key that opens sealed submissions) ----
+        New-Item -ItemType Directory -Path $facultyDir | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $facultyDir ($safe + ".exam.json")), (ConvertTo-ProjectJson), $Utf8NoBom)
+        Write-TextFile (Join-Path $facultyDir "FACULTY_README.txt") @(
+            ("FACULTY - " + $script:Exam.Title), "",
+            "Do NOT give this folder to students.", "",
+            ("  " + $safe + ".exam.json  is the full exam: questions, hidden test cases and the"),
+            "  password-protected key that opens the students' sealed submissions.", "",
+            "TO EVALUATE",
+            "  1. Collect the students' <enrollment>_<subject>.examsub files (one per student)",
+            "     into one folder.",
+            "  2. Open this exam in Exam Room Builder and click 'Evaluate submissions...'.",
+            "  3. Choose that folder and type the faculty password. Run the tests, mark,",
+            "     'Save marks' - this also updates ONE class marks sheet (CSV for Excel,",
+            "     one row per student) in that folder.",
+            "  Marks are kept only on the faculty side (never sent back to students).")
+
+        $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $studentDir "exam.json")).Hash.ToLower()
+        $script:Exam.LastGenerated = [ordered]@{ At = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Folder = (Split-Path $studentDir -Parent); ExamSha256 = $sha }
+        return $sha
+}
+
+# ======================================================================
+#  EVALUATE SUBMISSIONS  - load the students' zips, run the hidden test
+#  cases, suggest marks, let the faculty mark, save + export a marks sheet
+# ======================================================================
+function Find-Tool([string[]]$names) {
+    foreach ($nm in $names) {
+        # skip the Microsoft Store "python" placeholder in WindowsApps
+        $c = Get-Command $nm -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1
+        if ($c) { return $c.Source }
+    }
+    return $null
+}
+# Run a program with input text, capture output, stop it after $timeoutSec seconds.
+function Invoke-Program([string]$exe, [string]$arguments, [string]$dir, [string]$inputText, [int]$timeoutSec) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe; $psi.Arguments = $arguments; $psi.WorkingDirectory = $dir
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    # start the program while the console input encoding has no BOM, so no invisible BOM reaches it
+    $oldIn = $null
+    try { $oldIn = [Console]::InputEncoding; [Console]::InputEncoding = $Utf8NoBom } catch { }
+    try { $p = [System.Diagnostics.Process]::Start($psi) }
+    catch { return @{ Out = ""; Err = $_.Exception.Message; ExitCode = -1; TimedOut = $false; StartFailed = $true } }
+    finally { if ($oldIn) { try { [Console]::InputEncoding = $oldIn } catch { } } }
+    $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
+    try {
+        $bs = $p.StandardInput.BaseStream
+        if ($inputText) { $bytes = $Utf8NoBom.GetBytes($inputText); $bs.Write($bytes, 0, $bytes.Length); $bs.Flush() }
+        $bs.Close()
+    } catch { }
+    $finished = $p.WaitForExit($timeoutSec * 1000)
+    if (-not $finished) { try { $p.Kill() } catch { }; [void]$p.WaitForExit(3000) }
+    $code = -1; if ($finished) { $code = $p.ExitCode }
+    return @{ Out = $outTask.Result; Err = $errTask.Result; ExitCode = $code; TimedOut = (-not $finished); StartFailed = $false }
+}
+# Compare outputs ignoring trailing spaces on each line, Windows/Unix line endings and blank lines at the end.
+function Get-NormalizedOutput([string]$s) {
+    $lines = @(([string]$s -replace "`r", "") -split "`n" | ForEach-Object { $_.TrimEnd() })
+    return (($lines -join "`n").Trim("`n"))
+}
+
+# Compile + run one answer against the question's test cases (in its own work folder).
+function Test-Answer($q, [string]$srcPath, [string]$workDir) {
+    $tests = @($q.Tests | Where-Object { $_.Input -or $_.Expected })
+    $res = @{ Passed = 0; Total = $tests.Count; NotRun = 0; Details = ""; Note = "" }
+    if ($q.Type -eq "text") { $res.Total = 0; $res.Note = "Theory answer - mark by hand."; return $res }
+    if ($tests.Count -eq 0) { $res.Note = "No test cases for this question - mark by hand."; return $res }
+    if (-not $srcPath -or -not (Test-Path -LiteralPath $srcPath)) { $res.Note = "No answer file in this submission."; return $res }
+    New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+    $file = Split-Path $srcPath -Leaf
+    Copy-Item -LiteralPath $srcPath -Destination (Join-Path $workDir $file) -Force
+    $run = $null; $missing = ""
+    if ($q.Type -eq "java") {
+        $javac = Find-Tool @("javac"); $java = Find-Tool @("java")
+        if (-not $javac -or -not $java) { $missing = "a Java JDK (javac)" }
+        else {
+            $r = Invoke-Program $javac $file $workDir "" 60
+            if ($r.ExitCode -ne 0) { $res.Note = "Does not compile."; $res.Details = ($r.Out + $r.Err).Trim(); return $res }
+            $cls = Get-JavaClass ([System.IO.File]::ReadAllText((Join-Path $workDir $file)))
+            if (-not $cls) { $cls = [System.IO.Path]::GetFileNameWithoutExtension($file) }
+            $run = @{ Exe = $java; Args = ("-cp . " + $cls) }
+        }
+    } elseif ($q.Type -eq "c" -or $q.Type -eq "cpp") {
+        if ($q.Type -eq "c") { $cc = Find-Tool @("gcc") } else { $cc = Find-Tool @("g++") }
+        if (-not $cc) { $missing = "a C/C++ compiler (gcc / g++)" }
+        else {
+            $r = Invoke-Program $cc ($file + " -o answer.exe") $workDir "" 60
+            if ($r.ExitCode -ne 0) { $res.Note = "Does not compile."; $res.Details = ($r.Out + $r.Err).Trim(); return $res }
+            $run = @{ Exe = (Join-Path $workDir "answer.exe"); Args = "" }
+        }
+    } elseif ($q.Type -eq "python") {
+        $py = Find-Tool @("py", "python", "python3")
+        if (-not $py) { $missing = "Python" } else { $run = @{ Exe = $py; Args = $file } }
+    }
+    if ($missing) { $res.Note = "Cannot run the tests: this PC needs $missing."; return $res }
+    $det = @()
+    for ($i = 0; $i -lt $tests.Count; $i++) {
+        $t = $tests[$i]
+        $r = Invoke-Program $run.Exe $run.Args $workDir (([string]$t.Input) + "`n") 10
+        if ($r.StartFailed) {
+            # Windows (e.g. Smart App Control) sometimes refuses a freshly compiled program on the first try
+            Start-Sleep -Milliseconds 1500
+            $r = Invoke-Program $run.Exe $run.Args $workDir (([string]$t.Input) + "`n") 10
+        }
+        if ($r.StartFailed) {
+            # NOT the student's fault: do not count it as a failed test
+            $res.NotRun++
+            $det += ("Test " + ($i + 1) + ": COULD NOT RUN on this PC (" + (($r.Err -split "`r?`n")[0] -replace '^Exception calling "Start" with "1" argument\(s\): ', '') + ")")
+            continue
+        }
+        $got = Get-NormalizedOutput $r.Out; $want = Get-NormalizedOutput $t.Expected
+        $ok = (-not $r.TimedOut) -and ($got -ceq $want)
+        if ($ok) { $res.Passed++; $det += ("Test " + ($i + 1) + ": PASS") }
+        else {
+            $why = ""
+            if ($r.TimedOut) { $why = "  (stopped after 10 seconds - endless loop or waiting for input?)" }
+            $det += ("Test " + ($i + 1) + ": FAIL" + $why)
+            $det += ("   input   : " + (([string]$t.Input) -replace "`r?`n", " / "))
+            $det += ("   expected: " + ($want -replace "`n", " / "))
+            $det += ("   got     : " + ($got -replace "`n", " / "))
+            if ($r.Err.Trim()) { $det += ("   errors  : " + (($r.Err.Trim() -split "`r?`n")[0])) }
+        }
+    }
+    $res.Details = $det -join "`r`n"
+    $res.Note = ("Passed " + $res.Passed + " of " + $res.Total + " test case(s).")
+    if ($res.NotRun -gt 0) {
+        $res.Note = ("Passed " + $res.Passed + " of " + $res.Total + " test case(s); " + $res.NotRun + " could NOT run on this PC (Windows blocked the program) - mark this answer by hand or run the tests again.")
+    }
+    return $res
+}
+
+function Get-MarksFilePath([string]$folder) { return (Join-Path $folder ("marks_" + ((($script:Exam.SubjectCode + " " + $script:Exam.Title) -replace '[^A-Za-z0-9]+', '_').Trim('_')) + ".json")) }
+
+# All submission files in a folder AND its sub-folders (faculty often collect whole student-room
+# folders). The same file collected twice (identical content) is counted once.
+function Find-SubmissionFiles([string]$folder) {
+    $all = @(Get-ChildItem -LiteralPath $folder -File -Recurse -ErrorAction SilentlyContinue |
+             Where-Object { $_.Name -like "*.examsub" -or $_.Name -like "*_submission.zip" } |
+             Where-Object { $_.FullName -notlike "*\evaluations\*" } | Sort-Object Name, FullName)
+    # a sealed copy of the same student makes an older plain zip of the same room unnecessary - keep both, the list flags duplicates
+    $seen = @{}; $out = @()
+    foreach ($f in $all) {
+        $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash
+        if (-not $seen.ContainsKey($h)) { $seen[$h] = $true; $out += $f }
+    }
+    return ,$out
+}
+# Student exam rooms in the folder that were NOT submitted yet (room still there, no sealed file).
+function Find-UnsubmittedRooms([string]$folder) {
+    $rooms = @()
+    foreach ($s in @(Get-ChildItem -LiteralPath $folder -Recurse -Filter "ExamRoom.ps1" -File -ErrorAction SilentlyContinue)) {
+        $d = $s.DirectoryName
+        if (@(Get-ChildItem -LiteralPath $d -Filter "*.examsub" -File -ErrorAction SilentlyContinue).Count -eq 0) {
+            $who = ""
+            $stf = Join-Path $d "Room_Data\.state.json"
+            if (Test-Path -LiteralPath $stf) { try { $sj = [System.IO.File]::ReadAllText($stf) | ConvertFrom-Json; if ($sj.Enroll) { $who = " (student " + $sj.Enroll + ")" } } catch { } }
+            $rooms += ($d + $who)
+        }
+    }
+    return ,$rooms
+}
+
+# Read every sealed *.examsub (and older *_submission.zip) in a folder into evaluation records.
+# $rsa = the exam's private key (needed for sealed files).
+function Load-Submissions([string]$folder, $rsa = $null) {
+    $list = New-Object System.Collections.ArrayList
+    if (-not $script:EvalTemp) { $script:EvalTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("ExamEval_" + [System.Guid]::NewGuid().ToString("N")) }
+    $saved = $null; $mfPath = Get-MarksFilePath $folder
+    if (Test-Path -LiteralPath $mfPath) { try { $saved = [System.IO.File]::ReadAllText($mfPath) | ConvertFrom-Json } catch { } }
+    $labels = Get-QLabels
+    $expectSha = ""; if ($script:Exam.LastGenerated) { $expectSha = [string]$script:Exam.LastGenerated.ExamSha256 }
+    $files = Find-SubmissionFiles $folder
+    $n = 0
+    foreach ($z in $files) {
+        $n++
+        $dir = Join-Path $script:EvalTemp ($n.ToString("000") + "_" + [System.IO.Path]::GetFileNameWithoutExtension($z.Name))
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        $problem = ""; $hdr = $null
+        if ($z.Extension -eq ".examsub") {
+            if (-not $rsa) { $problem = "sealed - this exam has no key to open it" }
+            else {
+                $u = Unprotect-Package $z.FullName $rsa
+                $hdr = $u.Header
+                if ($u.Ok) {
+                    $tmpZip = Join-Path $script:EvalTemp ($z.BaseName + ".zip")
+                    New-Item -ItemType Directory -Force -Path $script:EvalTemp | Out-Null
+                    [System.IO.File]::WriteAllBytes($tmpZip, $u.ZipBytes)
+                    try { Expand-Archive -LiteralPath $tmpZip -DestinationPath $dir -Force } catch { $problem = "damaged inside" }
+                    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+                } else { $problem = $u.Error }
+            }
+        } else {
+            try { Expand-Archive -LiteralPath $z.FullName -DestinationPath $dir -Force } catch { $problem = "the zip is damaged" }
+        }
+        $mf = $null; $mfFile = Join-Path $dir "manifest.json"
+        if (-not $problem -and (Test-Path -LiteralPath $mfFile)) { try { $mf = [System.IO.File]::ReadAllText($mfFile) | ConvertFrom-Json } catch { } }
+        $st = @{ Zip = $z.FullName; Dir = $dir; Enroll = ""; Name = ""; SubmittedAt = ""; Terminated = $false; Violations = 0; ExamCheck = ""; Log = @()
+                 Problem = $problem; Final = $false; Collected = $false; Parts = (New-Object System.Collections.ArrayList) }
+        if ($hdr) { $st.Enroll = [string]$hdr.Enroll; $st.Name = [string]$hdr.Name; $st.SubmittedAt = [string]$hdr.SubmittedAt }
+        if ($problem -like "TAMPERED*") { $st.ExamCheck = "TAMPERED" }
+        if ($mf) {
+            try { $st.Final = [bool]$mf.Final; $st.Collected = [bool]$mf.CollectedByFaculty } catch { }
+            $st.Enroll = [string]$mf.Enroll; $st.Name = [string]$mf.Name; $st.SubmittedAt = [string]$mf.SubmittedAt
+            try { $st.Terminated = [bool]$mf.Terminated } catch { }
+            try { $st.Violations = [int]$mf.FocusViolations } catch { }
+            if (-not $mf.ExamSha256) { $st.ExamCheck = "unknown" }
+            elseif (-not $expectSha) { $st.ExamCheck = "not checked" }
+            elseif ($mf.ExamSha256 -eq $expectSha) { $st.ExamCheck = "OK" }
+            else { $st.ExamCheck = "DIFFERENT" }
+        }
+        if (-not $st.Enroll) { $st.Enroll = ($z.BaseName -split '_')[0] }
+        $logFile = Join-Path $dir "focus_violations.log"
+        if (Test-Path -LiteralPath $logFile) { $st.Log = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -match "left the exam|faculty unlocked" }) }
+        # saved marks belong to readable submissions only (a damaged/tampered copy with the same number gets none)
+        $sv = $null; if ($saved -and $saved.Students -and -not $problem) { $sv = $saved.Students.($st.Enroll) }
+        for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
+            $q = $script:Exam.Questions[$i]
+            $fe = $null; if ($mf) { $fe = @($mf.Files) | Where-Object { $_.Id -eq ("Q" + ($i + 1)) } | Select-Object -First 1 }
+            $path = $null; $code = "(no answer file in this submission)"; $integrity = ""
+            if ($st.Problem) { $code = "(this submission cannot be opened: " + $st.Problem + ")" }
+            if ($fe) {
+                $path = Join-Path $dir ([string]$fe.File)
+                if (Test-Path -LiteralPath $path) {
+                    $code = [System.IO.File]::ReadAllText($path)
+                    if ($fe.Sha256 -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLower() -ne [string]$fe.Sha256)) { $integrity = "WARNING: this answer does not match its submitted fingerprint (changed after submitting)." }
+                } else { $path = $null }
+            }
+            $part = @{ Index = $i; Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Type = $q.Type; Max = [int]$q.Marks; Path = $path; Code = $code
+                       Integrity = $integrity; TestNote = ""; Details = ""; Passed = $null; Total = $null; Suggested = ""; Marks = ""; Remark = "" }
+            if ($sv) {
+                $m = @($sv.Marks); $rk = @($sv.Remarks)
+                if ($i -lt $m.Count -and $null -ne $m[$i] -and "$($m[$i])" -ne "") { $part.Marks = [string]$m[$i] }
+                if ($i -lt $rk.Count -and $rk[$i]) { $part.Remark = [string]$rk[$i] }
+            }
+            [void]$st.Parts.Add($part)
+        }
+        [void]$list.Add($st)
+    }
+    # the same enrollment number in more than one file (two files from one student, a copied or tampered file):
+    # flag them - marks are kept per enrollment number
+    $groups = $list | Group-Object { $_.Enroll } | Where-Object { $_.Count -gt 1 }
+    foreach ($g in $groups) { foreach ($st in $g.Group) { $st.Duplicate = $true } }
+    return ,$list
+}
+function Get-StudentTotal($st) {
+    $t = 0; $done = $true
+    foreach ($p in $st.Parts) { $v = 0; if ([int]::TryParse([string]$p.Marks, [ref]$v)) { $t += $v } else { $done = $false } }
+    return @{ Total = $t; Done = $done }
+}
+function Run-StudentTests($st) {
+    if ($st.Problem) { return }          # sealed file could not be opened - nothing to run
+    foreach ($p in $st.Parts) {
+        $q = $script:Exam.Questions[$p.Index]
+        $r = Test-Answer $q $p.Path (Join-Path $st.Dir ("_run_" + $p.Index))
+        $p.TestNote = $r.Note; $p.Details = $r.Details
+        if ($r.Total -gt 0 -and $r.Note -like "Passed*" -and $r.NotRun -eq 0) {
+            $p.Passed = $r.Passed; $p.Total = $r.Total
+            $p.Suggested = [string][Math]::Round($p.Max * $r.Passed / $r.Total)
+        } elseif ($r.NotRun -gt 0) {
+            $p.Passed = $r.Passed; $p.Total = $r.Total; $p.Suggested = ""      # incomplete run: no suggestion
+        } elseif ($r.Note -eq "Does not compile.") { $p.Passed = 0; $p.Total = @($q.Tests | Where-Object { $_.Input -or $_.Expected }).Count; $p.Suggested = "0" }
+        else { $p.Suggested = "" }
+        # fill in the suggestion only where the faculty has not typed marks yet
+        if ($p.Suggested -ne "" -and -not $p.Marks) { $p.Marks = $p.Suggested }
+    }
+}
+# Save all marks (so work is never lost) and write each fully-marked student's evaluation sheet into
+# <folder>\evaluations\  - marks stay with the faculty; they are never put into a student's file.
+function Save-AllMarks($students, [string]$folder) {
+    $evalDir = Join-Path $folder "evaluations"
+    if (-not (Test-Path -LiteralPath $evalDir)) { New-Item -ItemType Directory -Path $evalDir | Out-Null }
+    $o = [ordered]@{ Exam = $script:Exam.Title; SubjectCode = $script:Exam.SubjectCode; SavedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Students = [ordered]@{} }
+    $written = 0
+    foreach ($st in $students) {
+        if ($st.Problem) { continue }        # unreadable/tampered file: nothing to mark, and it must not overwrite the genuine one
+        $o.Students[$st.Enroll] = [ordered]@{ Name = $st.Name; Marks = @($st.Parts | ForEach-Object { $_.Marks }); Remarks = @($st.Parts | ForEach-Object { $_.Remark }) }
+        $tt = Get-StudentTotal $st
+        if (-not $tt.Done) { continue }
+        $max = 0; foreach ($p in $st.Parts) { $max += $p.Max }
+        $lines = @(("EVALUATION - " + $script:Exam.Title))
+        if ($script:Exam.SubjectCode) { $lines += ("Subject code : " + $script:Exam.SubjectCode) }
+        $lines += @(("Student : " + $st.Name + " (" + $st.Enroll + ")"), ("Submitted at : " + $st.SubmittedAt), ("Evaluated at : " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), "-----------------------------------------------")
+        foreach ($p in $st.Parts) {
+            $extra = ""; if ($null -ne $p.Total -and $p.Total -gt 0) { $extra = "   [tests " + $p.Passed + "/" + $p.Total + "]" }
+            $lines += ("  " + $p.Label + " : " + $p.Marks + " / " + $p.Max + $extra + "   " + $p.Remark)
+        }
+        $lines += @("-----------------------------------------------", ("TOTAL : " + $tt.Total + " / " + $max))
+        if ($st.Terminated) { $lines += "NOTE: this exam was LOCKED for leaving the exam window." }
+        if ($st.Violations -gt 0) { $lines += ("Window exits recorded: " + $st.Violations) }
+        $text = ($lines -join "`r`n") + "`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $evalDir ($st.Enroll + "_evaluation.txt")), $text, $Utf8NoBom)
+        $written++
+    }
+    [System.IO.File]::WriteAllText((Get-MarksFilePath $folder), ($o | ConvertTo-Json -Depth 6), $Utf8NoBom)
+    # keep the common class marks sheet up to date (one row per student)
+    $script:ClassSheetError = ""
+    try { Export-MarksSheet $students (Get-ClassSheetPath $folder) }
+    catch { $script:ClassSheetError = "The class marks sheet could not be updated - is it open in Excel? Close it and click 'Save marks' again." }
+    return $written
+}
+# The common marks sheet of the whole class, kept next to the submissions.
+function Get-ClassSheetPath([string]$folder) { return (Join-Path $folder (((($script:Exam.SubjectCode + " " + $script:Exam.Title) -replace '[^A-Za-z0-9]+', '_').Trim('_')) + "_marks.csv")) }
+# One CSV for ALL students (one row each) - no remarks column.
+function Export-MarksSheet($students, [string]$path) {
+    $rows = @()
+    foreach ($st in $students) {
+        $r = [ordered]@{ "Enrollment" = $st.Enroll; "Name" = $st.Name }
+        $max = 0
+        foreach ($p in $st.Parts) { $r[($p.Label + " (" + $p.Max + ")")] = $p.Marks; $max += $p.Max }
+        $tt = Get-StudentTotal $st
+        $r["Total"] = $tt.Total; $r["Out of"] = $max
+        $r["Status"] = $(if ($st.Problem) { "ERROR - " + $st.Problem } elseif ($st.Terminated -and $st.Collected) { "Collected by faculty (locked - violation)" } elseif ($st.Terminated) { "LOCKED (violation)" } elseif ($st.Collected) { "Collected by faculty" } elseif ($st.Final) { "Final submission" } else { "Submitted" })
+        $r["Window exits"] = $st.Violations
+        $r["Fully marked"] = $(if ($tt.Done) { "Yes" } else { "No" })
+        $rows += [pscustomobject]$r
+    }
+    $rows | Export-Csv -LiteralPath $path -NoTypeInformation -Encoding UTF8     # UTF-8 with BOM: Excel shows names correctly
+}
+
+[xml]$EvalXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Evaluate submissions" Width="1280" Height="820" MinWidth="1000" MinHeight="600"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" Background="#F3F5F8">
+  <Window.Resources>
+    <Style TargetType="Button"><Setter Property="Padding" Value="10,5"/><Setter Property="Margin" Value="0,0,6,0"/><Setter Property="Cursor" Value="Hand"/></Style>
+    <Style TargetType="GroupBox"><Setter Property="Padding" Value="8"/><Setter Property="Background" Value="White"/><Setter Property="BorderBrush" Value="#C9D1DB"/></Style>
+  </Window.Resources>
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="#5B3FA0" Padding="12,9">
+      <DockPanel>
+        <TextBlock x:Name="evTitle" Text="Evaluate submissions" Foreground="White" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,20,0"/>
+        <StackPanel Orientation="Horizontal">
+          <Button x:Name="evChoose" Content="Choose submissions folder..."/>
+          <Button x:Name="evRunAll" Content="Run tests for ALL students"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button x:Name="evSave" Content="Save marks" FontWeight="SemiBold" Background="#2E7D4F" Foreground="White" BorderBrush="#2E7D4F"/>
+          <Button x:Name="evCsv" Content="Export marks sheet (Excel CSV)..." Margin="0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Background="#E3E8EE" Padding="12,5"><TextBlock x:Name="evStatus" Text="Choose the folder that contains the students' *_submission.zip files."/></Border>
+    <Grid Margin="10">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="470"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <GroupBox Header="Students" Grid.Column="0">
+        <DataGrid x:Name="evStudents" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
+                  GridLinesVisibility="Horizontal" BorderBrush="#C9D1DB" CanUserAddRows="False">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="Enrollment" Binding="{Binding Enrollment}" Width="105"/>
+            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*"/>
+            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="112"/>
+            <DataGridTextColumn Header="Exits" Binding="{Binding Exits}" Width="40"/>
+            <DataGridTextColumn Header="Exam" Binding="{Binding Exam}" Width="78"/>
+            <DataGridTextColumn Header="Marks" Binding="{Binding Marks}" Width="62"/>
+          </DataGrid.Columns>
+        </DataGrid>
+      </GroupBox>
+      <GroupBox x:Name="evStudentBox" Header="Student" Grid.Column="2" IsEnabled="False">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="3*"/><RowDefinition Height="Auto"/><RowDefinition Height="2*"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <TextBlock x:Name="evInfo" Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,6"/>
+          <DockPanel Grid.Row="1" Margin="0,0,0,6">
+            <Button x:Name="evRunOne" DockPanel.Dock="Right" Content="Run tests for this student" Margin="6,0,0,0" VerticalAlignment="Top"/>
+            <ListBox x:Name="evParts" Height="130" BorderBrush="#C9D1DB"/>
+          </DockPanel>
+          <TextBlock x:Name="evAnswerLbl" Grid.Row="2" FontWeight="SemiBold" Text="Answer" Margin="0,2,0,3"/>
+          <TextBox x:Name="evAnswer" Grid.Row="3" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Background="#FBFCFD"
+                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
+          <TextBlock Grid.Row="4" FontWeight="SemiBold" Text="Test results" Margin="0,8,0,3"/>
+          <TextBox x:Name="evTests" Grid.Row="5" IsReadOnly="True" FontFamily="Consolas" FontSize="12" Background="#FBFCFD"
+                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
+          <Grid Grid.Row="6" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/><ColumnDefinition Width="70"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Marks " FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <TextBox x:Name="evMarks" Grid.Column="1" Padding="4,3" FontSize="14"/>
+            <TextBlock x:Name="evMax" Grid.Column="2" Text=" / 0" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="14"/>
+            <Button x:Name="evUseSuggested" Grid.Column="3" Content="Use suggested"/>
+            <TextBlock Grid.Column="4" Text="Remark " FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,0,0"/>
+            <TextBox x:Name="evRemark" Grid.Column="5" Padding="4,3"/>
+          </Grid>
+        </Grid>
+      </GroupBox>
+    </Grid>
+  </DockPanel>
+</Window>
+"@
+
+function Get-EvRows {
+    $rows = @()
+    foreach ($st in $script:EvList) {
+        $tt = Get-StudentTotal $st; $max = 0; foreach ($p in $st.Parts) { $max += $p.Max }
+        $mk = [string]$tt.Total + " / " + $max; if (-not $tt.Done) { $mk += " *" }
+        $status = "Submitted"
+        if ($st.Terminated -and $st.Collected) { $status = "Collected (locked)" }
+        elseif ($st.Terminated) { $status = "LOCKED" } elseif ($st.Collected) { $status = "Collected" } elseif ($st.Final) { $status = "Final" }
+        if ($st.Duplicate) { $status = "DUPLICATE" }
+        if ($st.Problem) { $status = "ERROR" }
+        $rows += [pscustomobject]@{ Enrollment = $st.Enroll; Name = $st.Name; Status = $status; Exits = $st.Violations; Exam = $st.ExamCheck; Marks = $mk }
+    }
+    return ,$rows
+}
+function Refresh-EvStudents {
+    $sel = $evStudents.SelectedIndex
+    $script:EvLoading = $true
+    try { $evStudents.ItemsSource = (Get-EvRows); if ($sel -ge 0 -and $sel -lt $script:EvList.Count) { $evStudents.SelectedIndex = $sel } }
+    finally { $script:EvLoading = $false }
+}
+function Format-EvPart($p) {
+    $t = $p.Title; if ($t.Length -gt 34) { $t = $t.Substring(0, 31) + "..." }
+    $s = "{0,-7} {1,-34}  ({2} marks)" -f $p.Label, $t, $p.Max
+    if ($null -ne $p.Total -and $p.Total -gt 0) { $s += "   tests " + $p.Passed + "/" + $p.Total }
+    if ($p.Marks -ne "") { $s += "   -> " + $p.Marks } else { $s += "   -> not marked" }
+    return $s
+}
+function Show-EvStudent {
+    $i = $evStudents.SelectedIndex
+    $script:EvLoading = $true
+    try {
+        $evParts.Items.Clear()
+        if ($i -lt 0 -or $i -ge $script:EvList.Count) { $evStudentBox.IsEnabled = $false; $evInfo.Text = ""; $evAnswer.Text = ""; $evTests.Text = ""; return }
+        $st = $script:EvList[$i]
+        $evStudentBox.IsEnabled = $true
+        $evStudentBox.Header = ("Student: " + $st.Name + " (" + $st.Enroll + ")")
+        $info = @("Submitted at " + $st.SubmittedAt)
+        if ($st.Problem) { $info += ("CANNOT OPEN THIS SUBMISSION: " + $st.Problem) }
+        if ($st.Duplicate) { $info += ("WARNING: more than one file has enrollment " + $st.Enroll + " - check which one is genuine (file: " + (Split-Path $st.Zip -Leaf) + ")") }
+        if ($st.Final) { $info += "final submission (sealed)" }
+        if ($st.Collected) { $info += "collected by the faculty on the student's PC" }
+        if ($st.Terminated) { $info += "LOCKED for leaving the exam window - answers may be partial" }
+        $info += ("window exits recorded: " + $st.Violations)
+        if ($st.ExamCheck -eq "DIFFERENT") { $info += "WARNING: made with a DIFFERENT version of this exam" }
+        elseif ($st.ExamCheck -eq "OK") { $info += "exam version: matches" }
+        $txt = $info -join "   |   "
+        if ($st.Log.Count) { $txt += "`r`n" + (($st.Log | Select-Object -First 6) -join "`r`n") }
+        $evInfo.Text = $txt
+        foreach ($p in $st.Parts) { $it = New-Object System.Windows.Controls.ListBoxItem; $it.Content = Format-EvPart $p; $it.FontFamily = "Consolas"; [void]$evParts.Items.Add($it) }
+    } finally { $script:EvLoading = $false }
+    $evParts.SelectedIndex = 0
+}
+function Show-EvPart {
+    $si = $evStudents.SelectedIndex; $pi = $evParts.SelectedIndex
+    if ($si -lt 0 -or $pi -lt 0) { return }
+    $p = $script:EvList[$si].Parts[$pi]
+    $script:EvLoading = $true
+    try {
+        $tn = $TypeNames[[Math]::Max(0, [Array]::IndexOf($TypeCodes, $p.Type))]
+        $evAnswerLbl.Text = ("Answer  -  " + $p.Label + "  (" + $tn + ")")
+        $evAnswer.Text = $p.Code
+        $t = @()
+        if ($p.Integrity) { $t += $p.Integrity; $t += "" }
+        if ($p.TestNote) { $t += $p.TestNote } elseif ($p.Type -ne "text") { $t += "Tests not run yet - click 'Run tests for this student'." } else { $t += "Theory answer - mark by hand." }
+        if ($p.Details) { $t += ""; $t += $p.Details }
+        if ($p.Suggested -ne "") { $t += ""; $t += ("Suggested marks: " + $p.Suggested + " / " + $p.Max) }
+        $evTests.Text = $t -join "`r`n"
+        $evMarks.Text = $p.Marks; $evMax.Text = " / " + $p.Max; $evRemark.Text = $p.Remark
+        $evUseSuggested.IsEnabled = ($p.Suggested -ne "")
+    } finally { $script:EvLoading = $false }
+}
+function Set-EvStatus([string]$s) { $evStatus.Text = $s; $script:EvWin.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) }
+# The exam's private key, unlocked once per Evaluate window with the faculty password.
+function Get-EvKey {
+    if ($script:EvRsa) { return $script:EvRsa }
+    if (-not $script:Exam.KeyPrivate) { return $null }
+    $pw = Get-FacultyPassword "Type the faculty password to open the students' sealed submissions."
+    if (-not $pw) { return $null }
+    $xml = Unprotect-WithPassword $script:Exam.KeyPrivate $pw
+    if (-not $xml) { [void](Show-Msg "The key of this exam could not be opened." "Error"); return $null }
+    $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider; $rsa.PersistKeyInCsp = $false; $rsa.FromXmlString($xml)
+    $script:EvRsa = $rsa
+    return $rsa
+}
+function Open-EvFolder([string]$path) {
+    $rsa = $null
+    $found = Find-SubmissionFiles $path
+    if (@($found | Where-Object { $_.Extension -eq ".examsub" }).Count -gt 0) {
+        $rsa = Get-EvKey
+        if (-not $rsa) { Set-EvStatus "The sealed submissions need the faculty password (and this exam's key) to be opened. Choose the folder again and type the password."; return }
+    }
+    $script:EvWin.Cursor = [System.Windows.Input.Cursors]::Wait
+    try {
+        Set-EvStatus "Opening submissions..."
+        $script:EvFolder = $path
+        $script:EvList = Load-Submissions $path $rsa
+        $evStudents.ItemsSource = (Get-EvRows)
+        $diff = @($script:EvList | Where-Object { $_.ExamCheck -eq "DIFFERENT" }).Count
+        $bad = @($script:EvList | Where-Object { $_.Problem }).Count
+        $dup = @($script:EvList | Where-Object { $_.Duplicate }).Count
+        $msg = [string]$script:EvList.Count + " submission(s) loaded from " + $path
+        if ($script:EvList.Count -eq 0) { $msg = "No submissions (*.examsub or *_submission.zip) in " + $path }
+        if ($diff) { $msg += "   -   WARNING: $diff made with a different version of this exam" }
+        if ($bad) { $msg += "   -   $bad could NOT be opened (see ERROR in the list)" }
+        if ($dup) { $msg += "   -   $dup file(s) share an enrollment number (see DUPLICATE)" }
+        $open = Find-UnsubmittedRooms $path
+        if ($open.Count) { $msg += "   -   $($open.Count) student room(s) NOT submitted yet" }
+        Set-EvStatus $msg
+        if ($script:EvList.Count -gt 0) { $evStudents.SelectedIndex = 0 }
+    } finally { $script:EvWin.Cursor = $null }
+    if ($script:EvList.Count -eq 0) {
+        # nothing found: say exactly where we looked and what to do
+        $t = "No submissions were found in:`r`n  " + $path + "`r`n(including all its sub-folders)`r`n`r`n"
+        if ($open.Count) {
+            $t += "These student exam rooms are there but were NOT submitted yet - they contain no sealed file:`r`n"
+            $t += (($open | Select-Object -First 8 | ForEach-Object { "  - " + $_ }) -join "`r`n")
+            if ($open.Count -gt 8) { $t += "`r`n  ... and " + ($open.Count - 8) + " more" }
+            $t += "`r`n`r`nThe student must finish with S (Final submit) and type SUBMIT, or the faculty can collect it on that PC: F (or X on the lock screen), faculty password, REMOVE. That creates the sealed <enrollment>_<code>.examsub file.`r`n`r`n"
+        }
+        $t += "What to collect: each student's  <enrollment>_<code>.examsub  file (it is left in the student's exam-room folder after the final submission). Put them - or the whole student-room folders - into one folder and choose that folder here."
+        [void](Show-Msg $t "Information")
+    }
+}
+
+function Show-EvaluateWindow([string]$StartFolder) {
+    Save-CurrentQuestion; Read-ExamDetails
+    if ($script:Exam.Questions.Count -eq 0) { [void](Show-Msg "Open (or create) the exam first - the evaluation uses its questions, marks and test cases." "Warning"); return }
+    $ew = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $EvalXaml))
+    if ($window -and $window.IsVisible) { $ew.Owner = $window; if ($window.Icon) { $ew.Icon = $window.Icon } }
+    $script:EvStart = $StartFolder
+    $ew.Add_ContentRendered({ if ($script:EvStart -and (Test-Path -LiteralPath $script:EvStart)) { $f = $script:EvStart; $script:EvStart = $null; Invoke-Safe { Open-EvFolder $f } } })
+    $script:EvWin = $ew
+    foreach ($n in @("evTitle","evChoose","evRunAll","evSave","evCsv","evStatus","evStudents","evStudentBox","evInfo","evRunOne","evParts",
+                     "evAnswerLbl","evAnswer","evTests","evMarks","evMax","evUseSuggested","evRemark")) {
+        Set-Variable -Name $n -Value $ew.FindName($n) -Scope Script
+    }
+    $evTitle.Text = "Evaluate  -  " + $script:Exam.Title
+    $script:EvList = New-Object System.Collections.ArrayList
+    $script:EvFolder = $null; $script:EvLoading = $false; $script:EvDirty = $false; $script:EvRsa = $null
+
+    $evChoose.Add_Click({ Invoke-Safe {
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = "Choose the folder that contains the students' *_submission.zip files"
+        if ($script:EvFolder) { $dlg.SelectedPath = $script:EvFolder } elseif ($script:ProjectPath) { $dlg.SelectedPath = Split-Path $script:ProjectPath -Parent }
+        if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        Open-EvFolder $dlg.SelectedPath
+    } })
+    $evStudents.Add_SelectionChanged({ if ($script:EvLoading) { return }; Invoke-Safe { Show-EvStudent } })
+    $evParts.Add_SelectionChanged({ if ($script:EvLoading) { return }; Invoke-Safe { Show-EvPart } })
+    $evRunOne.Add_Click({ Invoke-Safe {
+        $i = $evStudents.SelectedIndex; if ($i -lt 0) { return }
+        $script:EvWin.Cursor = [System.Windows.Input.Cursors]::Wait
+        try { Set-EvStatus ("Running tests for " + $script:EvList[$i].Enroll + "..."); Run-StudentTests $script:EvList[$i]; $script:EvDirty = $true }
+        finally { $script:EvWin.Cursor = $null }
+        Refresh-EvStudents; Show-EvStudent; Set-EvStatus "Tests finished. Check the suggested marks, change them if needed, then click 'Save marks'."
+    } })
+    $evRunAll.Add_Click({ Invoke-Safe {
+        if ($script:EvList.Count -eq 0) { return }
+        $script:EvWin.Cursor = [System.Windows.Input.Cursors]::Wait
+        try {
+            for ($k = 0; $k -lt $script:EvList.Count; $k++) {
+                Set-EvStatus ("Running tests: student " + ($k + 1) + " of " + $script:EvList.Count + " (" + $script:EvList[$k].Enroll + ")...")
+                Run-StudentTests $script:EvList[$k]
+            }
+            $script:EvDirty = $true
+        } finally { $script:EvWin.Cursor = $null }
+        Refresh-EvStudents; Show-EvStudent
+        Set-EvStatus "Tests finished for all students. Theory answers still need your marks. Then click 'Save marks'."
+    } })
+    $evMarks.Add_TextChanged({
+        if ($script:EvLoading) { return }
+        $si = $evStudents.SelectedIndex; $pi = $evParts.SelectedIndex; if ($si -lt 0 -or $pi -lt 0) { return }
+        $p = $script:EvList[$si].Parts[$pi]; $v = 0; $t = $evMarks.Text.Trim()
+        if ($t -eq "") { $p.Marks = "" }
+        elseif ([int]::TryParse($t, [ref]$v) -and $v -ge 0 -and $v -le $p.Max) { $p.Marks = [string]$v; $evMarks.Background = [System.Windows.Media.Brushes]::White }
+        else { $evMarks.Background = [System.Windows.Media.Brushes]::MistyRose; return }
+        $script:EvDirty = $true
+        $evParts.Items[$pi].Content = Format-EvPart $p
+        Refresh-EvStudents
+    })
+    $evRemark.Add_TextChanged({
+        if ($script:EvLoading) { return }
+        $si = $evStudents.SelectedIndex; $pi = $evParts.SelectedIndex; if ($si -lt 0 -or $pi -lt 0) { return }
+        $script:EvList[$si].Parts[$pi].Remark = $evRemark.Text; $script:EvDirty = $true
+    })
+    $evUseSuggested.Add_Click({ $si = $evStudents.SelectedIndex; $pi = $evParts.SelectedIndex; if ($si -ge 0 -and $pi -ge 0) { $evMarks.Text = $script:EvList[$si].Parts[$pi].Suggested } })
+    $evSave.Add_Click({ Invoke-Safe {
+        if (-not $script:EvFolder -or $script:EvList.Count -eq 0) { return }
+        $n = Save-AllMarks $script:EvList $script:EvFolder
+        $script:EvDirty = $false
+        $left = @($script:EvList | Where-Object { -not (Get-StudentTotal $_).Done }).Count
+        $msg = "Marks saved. Class marks sheet updated: " + (Split-Path (Get-ClassSheetPath $script:EvFolder) -Leaf) + " (all students).  $n evaluation sheet(s) in 'evaluations'."
+        if ($script:ClassSheetError) { $msg = "Marks saved, BUT: " + $script:ClassSheetError }
+        if ($left) { $msg += "  $left student(s) are not fully marked yet (marked with * in the list)." }
+        Set-EvStatus $msg
+    } })
+    $evCsv.Add_Click({ Invoke-Safe {
+        if ($script:EvList.Count -eq 0) { return }
+        $dlg = New-Object Microsoft.Win32.SaveFileDialog
+        $dlg.Filter = "Marks sheet (*.csv)|*.csv"; $dlg.InitialDirectory = $script:EvFolder
+        $dlg.FileName = ((($script:Exam.SubjectCode + " " + $script:Exam.Title) -replace '[^A-Za-z0-9]+', '_').Trim('_')) + "_marks.csv"
+        if ($dlg.ShowDialog($script:EvWin) -ne $true) { return }
+        Export-MarksSheet $script:EvList $dlg.FileName
+        Set-EvStatus ("Marks sheet saved: " + $dlg.FileName)
+        if ((Show-Msg ("Marks sheet saved:`r`n" + $dlg.FileName + "`r`n`r`nOpen it now?") "Information" "YesNo") -eq "Yes") { Start-Process -FilePath $dlg.FileName }
+    } })
+    $ew.Add_Closing({ param($s, $e)
+        if ($script:EvDirty -and $script:EvFolder) {
+            $r = Show-Msg "Save the marks before closing?" "Question" "YesNoCancel"
+            if ($r -eq "Cancel") { $e.Cancel = $true; return }
+            if ($r -eq "Yes") { try { [void](Save-AllMarks $script:EvList $script:EvFolder) } catch { } }
+        }
+    })
+    [void]$ew.ShowDialog()
+    if ($script:EvalTemp -and (Test-Path -LiteralPath $script:EvalTemp)) { Remove-Item -LiteralPath $script:EvalTemp -Recurse -Force -ErrorAction SilentlyContinue }
+    $script:EvalTemp = $null
+}
+
+# ---------------- events ----------------
+function Invoke-Safe([scriptblock]$action) {
+    try { & $action }
+    catch { [void](Show-Msg ("Something went wrong:`r`n`r`n" + $_.Exception.Message) "Error") }
+}
+
+$btnNew.Add_Click({ Invoke-Safe {
+    if (-not (Confirm-Discard)) { return }
+    $script:Exam = New-ExamModel; [void]$script:Exam.Questions.Add((New-Question $true))
+    $script:ProjectPath = $null; Show-Exam; Set-Status "New exam."
+} })
+$btnOpen.Add_Click({ Invoke-Safe {
+    if (-not (Confirm-Discard)) { return }
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Filter = "Exam files (*.exam.json)|*.exam.json|All files (*.*)|*.*"
+    if ($script:ProjectPath) { $dlg.InitialDirectory = Split-Path $script:ProjectPath -Parent }
+    if ($dlg.ShowDialog($window) -ne $true) { return }
+    $script:Exam = Import-Project $dlg.FileName
+    if ($script:Exam.Questions.Count -eq 0) { [void]$script:Exam.Questions.Add((New-Question $true)) }
+    $script:ProjectPath = $dlg.FileName; Show-Exam; Set-Status ("Opened: " + $dlg.FileName)
+} })
+$btnSave.Add_Click({ Invoke-Safe { [void](Save-Project $false) } })
+$btnSaveAs.Add_Click({ Invoke-Safe { [void](Save-Project $true) } })
+$btnGenerate.Add_Click({ Invoke-Safe { Generate-Room } })
+$btnPaper.Add_Click({ Invoke-Safe { Generate-Paper } })
+$btnEvaluate.Add_Click({ Invoke-Safe { Show-EvaluateWindow } })
+
+function Add-Question([bool]$newMain) {
+    Save-CurrentQuestion
+    $q = New-Question $newMain
+    if (-not $newMain -and $script:CurIndex -ge 0) {
+        # a new sub-part copies the answer type / CO of the part it follows
+        $prev = $script:Exam.Questions[$script:CurIndex]; $q.Type = $prev.Type; $q.CO = $prev.CO
+    }
+    if ($q.Type -eq "java") { $q.Starter = Get-DefaultStarter "java" (Get-FreeJavaClass) } else { $q.Starter = Get-DefaultStarter $q.Type "" }
+    # insert after the current question (and, for a new main question, after the rest of the current main question)
+    $at = $script:Exam.Questions.Count
+    if ($script:CurIndex -ge 0) {
+        $at = $script:CurIndex + 1
+        if ($newMain) { while ($at -lt $script:Exam.Questions.Count -and -not $script:Exam.Questions[$at].NewMain) { $at++ } }
+    }
+    $script:Exam.Questions.Insert($at, $q)
+    $script:CurIndex = -1; Refresh-List $at
+    Mark-Dirty; $txtQText.Focus() | Out-Null
+}
+$btnAddMain.Add_Click({ Invoke-Safe { Add-Question $true } })
+$btnAddSub.Add_Click({ Invoke-Safe { Add-Question $false } })
+$btnRemoveQ.Add_Click({ Invoke-Safe {
+    $i = $script:CurIndex; if ($i -lt 0) { return }
+    $labels = Get-QLabels
+    if ((Show-Msg ("Remove " + $labels[$i] + ": " + (Get-QShortTitle $script:Exam.Questions[$i] 60) + " ?") "Question" "YesNo") -ne "Yes") { return }
+    $wasMain = $script:Exam.Questions[$i].NewMain
+    $script:Exam.Questions.RemoveAt($i)
+    # if a main question's first part was removed, its next part becomes the start of that main question
+    if ($wasMain -and $i -lt $script:Exam.Questions.Count) { $script:Exam.Questions[$i].NewMain = $true }
+    $script:CurIndex = -1; Refresh-List ([Math]::Min($i, $script:Exam.Questions.Count - 1)); Mark-Dirty
+} })
+$btnUpQ.Add_Click({ Invoke-Safe {
+    $i = $script:CurIndex; if ($i -le 0) { return }
+    Save-CurrentQuestion
+    $q = $script:Exam.Questions[$i]; $script:Exam.Questions.RemoveAt($i); $script:Exam.Questions.Insert($i - 1, $q)
+    $script:CurIndex = -1; Refresh-List ($i - 1); Mark-Dirty
+} })
+$btnDownQ.Add_Click({ Invoke-Safe {
+    $i = $script:CurIndex; if ($i -lt 0 -or $i -ge $script:Exam.Questions.Count - 1) { return }
+    Save-CurrentQuestion
+    $q = $script:Exam.Questions[$i]; $script:Exam.Questions.RemoveAt($i); $script:Exam.Questions.Insert($i + 1, $q)
+    $script:CurIndex = -1; Refresh-List ($i + 1); Mark-Dirty
+} })
+$lstQuestions.Add_SelectionChanged({ Invoke-Safe {
+    if ($script:Loading) { return }
+    Save-CurrentQuestion
+    $script:CurIndex = $lstQuestions.SelectedIndex
+    Load-Question $script:CurIndex
+} })
+
+# live updates of the current question
+foreach ($tb in @($txtQTitle, $txtMarks, $txtQText)) { $tb.Add_TextChanged({ if ($script:Loading) { return }; Save-CurrentQuestion; Refresh-AllItems; Mark-Dirty }) }
+$txtStarter.Add_TextChanged({ if ($script:Loading) { return }; Mark-Dirty })
+$chkNewMain.Add_Click({ Invoke-Safe { if ($script:Loading) { return }; Save-CurrentQuestion; Refresh-AllItems; Mark-Dirty } })
+$cmbBloom.Add_SelectionChanged({ if ($script:Loading) { return }; Mark-Dirty })
+$cmbCO.Add_SelectionChanged({ if ($script:Loading) { return }; Mark-Dirty })
+$cmbCO.Add_LostFocus({ if ($script:Loading) { return }; Mark-Dirty })
+$cmbType.Add_SelectionChanged({ Invoke-Safe {
+    if ($script:Loading -or $script:CurIndex -lt 0) { return }
+    $q = $script:Exam.Questions[$script:CurIndex]
+    $old = $q.Type; $oldStarter = $txtStarter.Text
+    Save-CurrentQuestion
+    $new = $q.Type
+    if ($old -ne $new) {
+        # replace the starter code only if it is empty or still the untouched default of the old type
+        $oldDefault = Get-DefaultStarter $old (Get-JavaClass $oldStarter)
+        if (-not $oldStarter.Trim() -or $oldStarter.Trim() -eq $oldDefault.Trim()) {
+            $cls = Get-JavaClass $oldStarter; if (-not $cls) { $cls = Get-FreeJavaClass }
+            $txtStarter.Text = Get-DefaultStarter $new $cls
+            $q.Starter = $txtStarter.Text
+        }
+        Update-TypeDependent $new
+        Refresh-AllItems; Mark-Dirty
+    }
+} })
+$btnDefaultStarter.Add_Click({ Invoke-Safe {
+    if ($script:CurIndex -lt 0) { return }
+    Save-CurrentQuestion
+    $q = $script:Exam.Questions[$script:CurIndex]
+    if ($q.Starter.Trim() -and (Show-Msg "Replace the current starter code with the default one?" "Question" "YesNo") -ne "Yes") { return }
+    $cls = Get-JavaClass $q.Starter; if (-not $cls) { $cls = Get-FreeJavaClass }
+    $txtStarter.Text = Get-DefaultStarter $q.Type $cls
+} })
+$dgTests.Add_CellEditEnding({ Mark-Dirty })
+$dgTests.Add_RowEditEnding({ Mark-Dirty })
+$dgTests.Add_PreviewKeyDown({ param($s, $e) if ($e.Key -eq "Delete" -and -not $dgTests.IsReadOnly) { Mark-Dirty } })
+
+# exam details
+foreach ($tb in @($txtTitle, $txtSubject, $txtInstitution, $txtUniversity, $txtInstitute, $txtExamName, $txtSubjectName,
+                  $txtDate, $txtSemester, $txtSet, $txtTime, $txtInstructions, $wb0, $wb1, $wb2, $wb3, $wb4, $wb5)) { $tb.Add_TextChanged({ Mark-Dirty }) }
+$cmbExits.Add_SelectionChanged({ Mark-Dirty })
+$cmbCOCount.Add_SelectionChanged({ if ($script:Loading) { return }; $script:Exam.COCount = [int]$cmbCOCount.SelectedIndex + 1; Fill-COItems; Mark-Dirty })
+$pwd1.Add_PasswordChanged({ Mark-Dirty })
+$pwd2.Add_PasswordChanged({ Mark-Dirty })
+
+$window.Add_Closing({ param($s, $e)
+    try { if (-not (Confirm-Discard)) { $e.Cancel = $true } } catch { }
+})
+
+# ---------------- start ----------------
+[void]$script:Exam.Questions.Add((New-Question $true))
+Show-Exam
+Set-Status "Fill in the exam details, add Q.1 / Q.2 and their sub-parts, then generate the question paper and/or the exam room."
+[void]$window.ShowDialog()
+
+} catch {
+    [void](Show-Msg ("$AppName could not start:`r`n`r`n" + $_.Exception.Message + "`r`n" + $_.InvocationInfo.PositionMessage) "Error")
+}

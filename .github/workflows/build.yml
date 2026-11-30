@@ -1,0 +1,73 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read      # lets SignPath fetch the uploaded build (needed when the SignPath GitHub App is not installed)
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows Server 2022 = Windows 10 generation, Windows Server 2025 = Windows 11 generation
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the automated tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tests\run-tests.ps1
+
+  build:
+    needs: test
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build "Exam Room Builder.exe" (C# compiler that comes with Windows)
+        shell: powershell
+        run: .\launcher\build.ps1
+
+      - name: Collect the build
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item "Exam Room Builder.exe" dist\
+
+      - name: Upload the unsigned build
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExamRoomBuilder-unsigned
+          path: dist/
+
+      # Signing: switched on only after SignPath Foundation has approved the project.
+      # Set the repository variable SIGNPATH_ENABLED = true, the variable SIGNPATH_ORGANIZATION_ID
+      # and the secret SIGNPATH_API_TOKEN (see docs/SIGNPATH_SETUP.md). Release tags (v1.0.0 ...) are signed.
+      - name: Sign with SignPath
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: exam-room-builder
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: initial
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Upload the signed build
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExamRoomBuilder-signed
+          path: signed/
