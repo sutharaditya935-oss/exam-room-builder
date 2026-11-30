@@ -21,7 +21,7 @@ jobs:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run the automated tests (Windows PowerShell 5.1)
         shell: powershell
         run: .\tests\run-tests.ps1
@@ -30,7 +30,7 @@ jobs:
     needs: test
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build "Exam Room Builder.exe" (C# compiler that comes with Windows)
         shell: powershell
@@ -44,7 +44,7 @@ jobs:
 
       - name: Upload the unsigned build
         id: upload-unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ExamRoomBuilder-unsigned
           path: dist/
@@ -67,7 +67,7 @@ jobs:
 
       - name: Upload the signed build
         if: ${{ vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ExamRoomBuilder-signed
           path: signed/

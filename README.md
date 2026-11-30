@@ -3,6 +3,9 @@
 A Windows app for teachers to **create exams, print GMIU-style question papers, run them in a
 locked-down exam room on lab PCs, and evaluate the sealed submissions** - without using the command line.
 
+> **Code signing:** Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+> [SignPath Foundation](https://signpath.org). See the [code signing policy](CODE_SIGNING_POLICY.md).
+
 ## Features
 
 - **Exam editor** - Q.1, Q.2 ... with sub-parts (a), (b) ...; marks, Course Outcome (CO) and Bloom level per part;
