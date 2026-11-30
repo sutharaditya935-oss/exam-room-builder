@@ -85,7 +85,7 @@ function Get-FreeJavaClass {
 # NOTE: the leading comma stops PowerShell from "unrolling" the (empty) list into nothing
 function New-TestList { return ,(New-Object 'System.Collections.ObjectModel.ObservableCollection[ExamRoom.TestCase]') }
 function New-Question([bool]$newMain = $true) {
-    $q = @{ NewMain = $newMain; Title = ""; Text = ""; Type = "text"; Marks = "5"; CO = "CO1"; Bloom = "Apply"; Starter = ""; Tests = (New-TestList) }
+    $q = @{ NewMain = $newMain; Title = ""; Text = ""; Type = "text"; Marks = "5"; CO = "CO1"; Bloom = "Apply"; Starter = ""; Tests = (New-TestList); Image = ""; ImageName = "" }
     return $q
 }
 function New-ExamModel {
@@ -695,7 +695,17 @@ $UiStyles
               <ComboBox x:Name="cmbBloom"/>
             </StackPanel>
           </Grid>
-          <TextBlock Grid.Row="2" Style="{StaticResource Lbl}" Text="Question text *  (printed on the paper and shown to the student)"/>
+          <DockPanel Grid.Row="2" Margin="0,10,0,4">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+              <Border x:Name="imgThumbBox" Visibility="Collapsed" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="4" Margin="0,0,8,0" Padding="1">
+                <Image x:Name="imgThumb" Height="26" MaxWidth="70" Stretch="Uniform"/>
+              </Border>
+              <TextBlock x:Name="lblImage" VerticalAlignment="Center" Foreground="#64748B" Margin="0,0,10,0" Text="No image"/>
+              <Button x:Name="btnAddImage" Tag="&#xE91B;" Content="Add image..." Padding="10,4" ToolTip="Attach a picture to this question (PNG or JPG). Students open it with I; it is printed on the question paper."/>
+              <Button x:Name="btnRemoveImage" Tag="&#xE74D;" Content="Remove" Padding="10,4" Margin="0" Foreground="#B91C1C" ToolTip="Remove the picture from this question"/>
+            </StackPanel>
+            <TextBlock Style="{StaticResource Lbl}" Margin="0" VerticalAlignment="Center" Text="Question text *  (printed on the paper and shown to the student)"/>
+          </DockPanel>
           <TextBox x:Name="txtQText" Grid.Row="3" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
           <DockPanel Grid.Row="4" Margin="0,8,0,3">
             <Button x:Name="btnDefaultStarter" DockPanel.Dock="Right" Tag="&#xE943;" Content="Insert default starter code" Padding="10,4" Margin="0"/>
@@ -741,7 +751,8 @@ foreach ($n in @("btnNew","btnOpen","btnSave","btnSaveAs","btnEvaluate","btnGene
                  "txtSemester","txtSet","txtTime","txtInstructions","wb0","wb1","wb2","wb3","wb4","wb5","cmbCOCount",
                  "tabRoom","tabPaper","btnAddMain","btnAddSub","btnRemoveQ","btnUpQ","btnDownQ","lblTotal",
                  "lstQuestions","grpQuestion","txtQTitle","chkNewMain","cmbType","txtMarks","cmbCO","cmbBloom","txtQText",
-                 "btnDefaultStarter","lblStarter","txtStarter","lblTests","dgTests")) {
+                 "btnDefaultStarter","lblStarter","txtStarter","lblTests","dgTests",
+                 "btnAddImage","btnRemoveImage","lblImage","imgThumb","imgThumbBox")) {
     Set-Variable -Name $n -Value $window.FindName($n) -Scope Script
 }
 $WbBoxes = @($wb0, $wb1, $wb2, $wb3, $wb4, $wb5)
@@ -772,6 +783,37 @@ function Update-WindowTitle {
 }
 function Mark-Dirty { if ($script:Loading) { return }; if (-not $script:Dirty) { $script:Dirty = $true; Update-WindowTitle } }
 
+# ---- question images (stored inside the exam as base64; PNG or JPG only) ----
+$MaxImageBytes = 4MB
+function Get-ImageKind([byte[]]$b) {
+    if ($b.Length -gt 8 -and $b[0] -eq 0x89 -and $b[1] -eq 0x50 -and $b[2] -eq 0x4E -and $b[3] -eq 0x47) { return "png" }
+    if ($b.Length -gt 3 -and $b[0] -eq 0xFF -and $b[1] -eq 0xD8 -and $b[2] -eq 0xFF) { return "jpeg" }
+    return ""
+}
+function New-BitmapFromBytes([byte[]]$b, [int]$decodeWidth = 0) {
+    $ms = New-Object System.IO.MemoryStream(, $b)
+    $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+    $bmp.BeginInit(); $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+    if ($decodeWidth -gt 0) { $bmp.DecodePixelWidth = $decodeWidth }
+    $bmp.StreamSource = $ms; $bmp.EndInit(); $bmp.Freeze(); $ms.Dispose()
+    return $bmp
+}
+function Update-ImageInfo($q) {
+    if ($q -and $q.Image) {
+        try {
+            $b = [Convert]::FromBase64String($q.Image)
+            $full = New-BitmapFromBytes $b
+            $lblImage.Text = ("{0}  ({1}x{2}, {3} KB)" -f $q.ImageName, $full.PixelWidth, $full.PixelHeight, [Math]::Ceiling($b.Length / 1KB))
+            $imgThumb.Source = New-BitmapFromBytes $b 140
+            $imgThumbBox.Visibility = "Visible"
+        } catch { $lblImage.Text = "Image could not be read"; $imgThumbBox.Visibility = "Collapsed" }
+        $btnRemoveImage.IsEnabled = $true
+    } else {
+        $lblImage.Text = "No image"; $imgThumb.Source = $null; $imgThumbBox.Visibility = "Collapsed"
+        $btnRemoveImage.IsEnabled = $false
+    }
+}
+
 function Update-PwdLabel {
     if ($script:Exam.PasswordHash) { $lblPwd.Text = "A password is set. Type a new one in both boxes only if you want to change it." }
     else { $lblPwd.Text = "No password set yet. Type it in both boxes (at least 6 characters). Only a fingerprint of it is stored." }
@@ -781,7 +823,8 @@ function Format-QItem([int]$i, $labels) {
     $q = $script:Exam.Questions[$i]
     $tn = $TypeNames[[Math]::Max(0, [Array]::IndexOf($TypeCodes, $q.Type))] -replace ' \(text answer\)', ''
     $indent = ""; if (-not ($i -eq 0 -or $q.NewMain)) { $indent = "      " }
-    return ("{0}{1}  {2}   -  {3}, {4} marks" -f $indent, $labels[$i], (Get-QShortTitle $q 40), $tn, $q.Marks)
+    $img = ""; if ($q.Image) { $img = "   [image]" }
+    return ("{0}{1}  {2}   -  {3}, {4} marks{5}" -f $indent, $labels[$i], (Get-QShortTitle $q 40), $tn, $q.Marks, $img)
 }
 function Update-Total {
     $sum = 0; $bad = $false
@@ -828,6 +871,7 @@ function Load-Question([int]$i) {
             $grpQuestion.IsEnabled = $false; $grpQuestion.Header = "Question  (add a question on the left)"
             $txtQTitle.Text = ""; $txtQText.Text = ""; $txtMarks.Text = ""; $cmbCO.Text = ""; $cmbBloom.SelectedIndex = -1; $txtStarter.Text = ""
             $cmbType.SelectedIndex = -1; $dgTests.ItemsSource = $null; $chkNewMain.IsChecked = $false
+            Update-ImageInfo $null
         } else {
             $q = $script:Exam.Questions[$i]
             $labels = Get-QLabels
@@ -839,6 +883,7 @@ function Load-Question([int]$i) {
             $dgTests.ItemsSource = $q.Tests
             $chkNewMain.IsChecked = ($i -eq 0) -or [bool]$q.NewMain
             $chkNewMain.IsEnabled = ($i -ne 0)
+            Update-ImageInfo $q
             Update-TypeDependent $q.Type
         }
     } finally { $script:Loading = $false }
@@ -993,7 +1038,7 @@ function ConvertTo-ProjectJson {
         $mk = 0; [void][int]::TryParse([string]$q.Marks, [ref]$mk)
         $tests = @()
         foreach ($t in $q.Tests) { if ($t.Input -or $t.Expected) { $tests += [ordered]@{ Input = [string]$t.Input; Expected = [string]$t.Expected } } }
-        $qs += [ordered]@{ NewMain = [bool]$q.NewMain; Title = $q.Title; Text = $q.Text; Type = $q.Type; Marks = $mk; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Tests = $tests }
+        $qs += [ordered]@{ NewMain = [bool]$q.NewMain; Title = $q.Title; Text = $q.Text; Type = $q.Type; Marks = $mk; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Tests = $tests; Image = [string]$q.Image; ImageName = [string]$q.ImageName }
     }
     $e = $script:Exam
     $o = [ordered]@{
@@ -1035,7 +1080,8 @@ function Import-Project([string]$path) {
         $nm = $true; if ($jq.PSObject.Properties.Name -contains "NewMain") { $nm = [bool]$jq.NewMain }
         $bi = Get-BloomIndex $jq.Bloom; $bloom = "Apply"; if ($bi -ge 0) { $bloom = $BloomLevels[$bi] }
         [void]$e.Questions.Add(@{ NewMain = $nm; Title = [string]$jq.Title; Text = [string]$jq.Text; Type = $type; Marks = [string]$jq.Marks
-                                  CO = [string]$jq.CO; Bloom = $bloom; Starter = [string]$jq.Starter; Tests = $tl })
+                                  CO = [string]$jq.CO; Bloom = $bloom; Starter = [string]$jq.Starter; Tests = $tl
+                                  Image = [string]$jq.Image; ImageName = [string]$jq.ImageName })
     }
     return $e
 }
@@ -1196,6 +1242,32 @@ function X-QText([string]$text, $afterLast) {
     }
     return $out
 }
+# A question's picture as an inline Word drawing, centred under the question text and scaled to the
+# cell width (max ~9 cm high). The picture bytes are collected in $script:PaperImages for Write-Docx.
+$script:PaperImages = New-Object System.Collections.ArrayList
+function X-ImagePara($q, [int]$cellTwips, $after) {
+    if (-not $q.Image) { return "" }
+    try {
+        $b = [Convert]::FromBase64String([string]$q.Image); $kind = Get-ImageKind $b
+        if (-not $kind) { return "" }
+        $bmp = New-BitmapFromBytes $b
+    } catch { return "" }
+    $n = $script:PaperImages.Count + 1
+    $rid = "rIdImg$n"; $name = "image$n.$kind"
+    [void]$script:PaperImages.Add(@{ Rid = $rid; Path = "word/media/$name"; Target = "media/$name"; Bytes = $b })
+    $cx = [double]$bmp.PixelWidth * 9525; $cy = [double]$bmp.PixelHeight * 9525          # EMU at 96 dpi
+    $s = [Math]::Min(1.0, [Math]::Min((($cellTwips - 300) * 635.0) / $cx, (3.6 * 914400) / $cy))
+    $cx = [long]($cx * $s); $cy = [long]($cy * $s)
+    $o = @{ jc = "center"; before = 80; after = 80 }; if ($after) { $o.after = $after }
+    $pic = '<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' + $cx + '" cy="' + $cy + '"/>' +
+           '<wp:docPr id="' + $n + '" name="Picture ' + $n + '"/>' +
+           '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+           '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="' + $n + '" name="' + $name + '"/><pic:cNvPicPr/></pic:nvPicPr>' +
+           '<pic:blipFill><a:blip r:embed="' + $rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+           '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + $cx + '" cy="' + $cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>' +
+           '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+    return X-Para $pic $o
+}
 function Get-COMarks {
     $n = [Math]::Max(1, [int]$script:Exam.COCount); $v = @(0) * $n
     foreach ($q in $script:Exam.Questions) {
@@ -1212,6 +1284,7 @@ function Get-BloomMarks {
 
 function Build-PaperXml([bool]$faculty) {
     $e = $script:Exam
+    $script:PaperImages = New-Object System.Collections.ArrayList
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append((X-Para "" @{ after = 120; jc = "center" }))
     [void]$sb.Append((X-Para (X-Run $e.University $CSFont 32 $true) @{ after = 120; jc = "center" }))
@@ -1260,11 +1333,11 @@ function Build-PaperXml([bool]$faculty) {
             if ($faculty) {
                 $bi = Get-BloomIndex $q.Bloom; $bl = ""; if ($bi -ge 0) { $bl = $BloomCodes[$bi] }
                 $rows += X-Row @((X-Cell $w[0] $false (X-CPara $ql $CSFont $true)), (X-Cell $w[1] $false (X-CPara $pl $CSFont $true)),
-                                 (X-Cell $w[2] $false (X-QText $q.Text $null)), (X-Cell $w[3] $true (X-CPara $mk $CSFont $true)),
+                                 (X-Cell $w[2] $false ((X-QText $q.Text $null) + (X-ImagePara $q $w[2] $null))), (X-Cell $w[3] $true (X-CPara $mk $CSFont $true)),
                                  (X-Cell $w[4] $true (X-CPara ([string]$q.CO).Trim().ToUpper() "" $false)), (X-Cell $w[5] $true (X-CPara $bl "" $false)))
             } else {
                 $rows += X-Row @((X-Cell $w[0] $false (X-CPara $ql $CSFont $true)), (X-Cell $w[1] $false (X-CPara $pl $CSFont $true)),
-                                 (X-Cell $w[2] $false (X-QText $q.Text 240)), (X-Cell $w[3] $true (X-CPara $mk $CSFont $true)))
+                                 (X-Cell $w[2] $false ((X-QText $q.Text 240) + (X-ImagePara $q $w[2] 240))), (X-Cell $w[3] $true (X-CPara $mk $CSFont $true)))
             }
         }
     }
@@ -1301,7 +1374,7 @@ function Build-PaperXml([bool]$faculty) {
     [void]$sb.Append((X-Para ""))
 
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`r`n" +
-        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' +
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>' +
         $sb.ToString() +
         '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="142" w:right="849" w:bottom="0" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr></w:body></w:document>'
 }
@@ -1319,10 +1392,20 @@ function Write-Docx([string]$path, [bool]$faculty) {
     try {
         $parts = [ordered]@{}; foreach ($k in $DocxParts.Keys) { $parts[$k] = $DocxParts[$k] }
         $parts["word/document.xml"] = Build-PaperXml $faculty
+        # question pictures: one relationship + one media file each, and the picture content types
+        $rels = ""
+        foreach ($im in $script:PaperImages) { $rels += '<Relationship Id="' + $im.Rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="' + $im.Target + '"/>' }
+        $parts["word/_rels/document.xml.rels"] = $parts["word/_rels/document.xml.rels"].Replace('</Relationships>', $rels + '</Relationships>')
+        $parts["[Content_Types].xml"] = $parts["[Content_Types].xml"].Replace('<Default Extension="xml" ContentType="application/xml"/>',
+            '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>')
         foreach ($k in $parts.Keys) {
             $entry = $zip.CreateEntry($k, [System.IO.Compression.CompressionLevel]::Optimal)
             $sw = New-Object System.IO.StreamWriter($entry.Open(), $Utf8NoBom)
             try { $sw.Write($parts[$k]) } finally { $sw.Dispose() }
+        }
+        foreach ($im in $script:PaperImages) {
+            $entry = $zip.CreateEntry($im.Path, [System.IO.Compression.CompressionLevel]::NoCompression)
+            $st = $entry.Open(); try { $st.Write($im.Bytes, 0, $im.Bytes.Length) } finally { $st.Dispose() }
         }
     } finally { $zip.Dispose() }
 }
@@ -1443,7 +1526,7 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
         $qs = @()
         for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
             $q = $script:Exam.Questions[$i]
-            $qs += [ordered]@{ Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Text = $q.Text; Type = $q.Type; Marks = [int]$q.Marks; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter }
+            $qs += [ordered]@{ Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Text = $q.Text; Type = $q.Type; Marks = [int]$q.Marks; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Image = [string]$q.Image; ImageName = [string]$q.ImageName }
         }
         $studentExam = [ordered]@{
             Format = "ExamRoom-Student/2"; Title = $script:Exam.Title; SubjectCode = $script:Exam.SubjectCode
@@ -1460,7 +1543,7 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
         Write-TextFile (Join-Path $studentDir "Start_Exam.bat") @(
             '@echo off',
             'rem Opens the exam room in a MAXIMIZED PowerShell window.',
-            'start "Exam" /max powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0ExamRoom.ps1"')
+            'start "Exam" /max powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"')
         $ins = @(("=" * 75), ("  " + $script:Exam.Title))
         if ($script:Exam.SubjectCode) { $ins += ("  Subject code " + $script:Exam.SubjectCode) }
         $ins += @(("=" * 75), "",
@@ -1476,6 +1559,8 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "  Type a question NUMBER to read it and write your answer.",
             "  R  run / test one of your answers (optional; needs the compiler installed)",
             "  V  view all your answers      S  FINAL submit",
+            "  I  view the picture of a question (when it has one; F2 inside the editor).",
+            "     The picture opens inside the exam - this does NOT count as leaving it.",
             "  Q  quit - this LOCKS your exam (only the faculty can reopen it).",
             "  Closing the exam window before the final submit also LOCKS the exam.", "",
             "WRITING AN ANSWER (full-screen editor inside the exam window)",
@@ -2221,6 +2306,33 @@ $btnDefaultStarter.Add_Click({ Invoke-Safe {
     if ($q.Starter.Trim() -and (Show-Msg "Replace the current starter code with the default one?" "Question" "YesNo") -ne "Yes") { return }
     $cls = Get-JavaClass $q.Starter; if (-not $cls) { $cls = Get-FreeJavaClass }
     $txtStarter.Text = Get-DefaultStarter $q.Type $cls
+} })
+$btnAddImage.Add_Click({ Invoke-Safe {
+    if ($script:CurIndex -lt 0) { return }
+    $q = $script:Exam.Questions[$script:CurIndex]
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = "Choose a picture for this question"
+    $dlg.Filter = "Pictures (*.png; *.jpg; *.jpeg)|*.png;*.jpg;*.jpeg"
+    if (-not $dlg.ShowDialog($window)) { return }
+    $fi = New-Object System.IO.FileInfo($dlg.FileName)
+    if ($fi.Length -gt $MaxImageBytes) {
+        [void](Show-Msg ("This picture is " + [Math]::Round($fi.Length / 1MB, 1) + " MB. Please use a picture of at most 4 MB (for example save it as JPG, or make it smaller).") "Warning"); return
+    }
+    $b = [System.IO.File]::ReadAllBytes($dlg.FileName)
+    if (-not (Get-ImageKind $b)) { [void](Show-Msg "Only PNG and JPG pictures can be used. Please save the picture as PNG or JPG and try again." "Warning"); return }
+    try { [void](New-BitmapFromBytes $b) } catch { [void](Show-Msg ("This picture could not be opened: " + $_.Exception.Message) "Warning"); return }
+    if ($q.Image -and (Show-Msg "Replace the picture of this question?" "Question" "YesNo") -ne "Yes") { return }
+    $q.Image = [Convert]::ToBase64String($b); $q.ImageName = $fi.Name
+    Update-ImageInfo $q; Refresh-AllItems; Mark-Dirty
+    Set-Status ("Picture added to " + (Get-QLabels)[$script:CurIndex] + ". Students open it with I; it is also printed on the question paper.")
+} })
+$btnRemoveImage.Add_Click({ Invoke-Safe {
+    if ($script:CurIndex -lt 0) { return }
+    $q = $script:Exam.Questions[$script:CurIndex]
+    if (-not $q.Image) { return }
+    if ((Show-Msg "Remove the picture from this question?" "Question" "YesNo") -ne "Yes") { return }
+    $q.Image = ""; $q.ImageName = ""
+    Update-ImageInfo $q; Refresh-AllItems; Mark-Dirty
 } })
 $dgTests.Add_CellEditEnding({ Mark-Dirty })
 $dgTests.Add_RowEditEnding({ Mark-Dirty })

@@ -32,6 +32,10 @@ Works on Windows 10/11 as it is - nothing to install.
     answer file begins with.
       Java: the starter code must contain  public class Name  (the default
       starter code does). Each Java question needs its own class name.
+    Picture (optional): "Add image..." attaches a PNG or JPG (max 4 MB) to the
+      question - e.g. "study the picture and write an essay on it". The picture
+      is printed under the question on the question paper, and students open
+      it in the exam room with I (or F2 inside the editor).
     Test cases (optional): the input the program reads and the output it must
       print. Double-click a cell to edit. Test cases stay in YOUR exam file -
       they are never copied into the student room.
@@ -81,6 +85,11 @@ Works on Windows 10/11 as it is - nothing to install.
     before the FINAL submit also counts as leaving: when the room is opened
     again it shows the lock screen with the reason. Answers are never lost -
     after the faculty unlocks it, the student continues where they were.
+  - A question with a picture shows "press I to view it". The picture opens
+    full screen INSIDE the exam (zoom with the mouse wheel or + / -, Esc goes
+    back); F2 opens it from inside the editor. This does not count as leaving
+    the exam, but switching to any other app while it is open still LOCKS the
+    exam. Each time a picture is opened is written in the faculty log.
   - R runs/tests an answer if the compiler is installed on that PC
     (Java JDK, gcc/g++ for C/C++, Python). Programs are stopped after 10 s.
   - S is the FINAL submission (the student types SUBMIT): the answers are sealed

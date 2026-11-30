@@ -65,6 +65,7 @@ foreach ($jq in @($Exam.Questions)) {
         Id = $id; Num = $qn; Label = $label; Title = $title; Text = [string]$jq.Text; Type = $type
         Marks = [int]$jq.Marks; CO = [string]$jq.CO; BL = [string]$jq.Bloom; Starter = $starter
         File = ($base + $LangInfo[$type].Ext); Class = $class
+        Image = [string]$jq.Image; ImageName = [string]$jq.ImageName
     }
 }
 if ($Questions.Count -eq 0) { Fail-Start "This exam has no questions." }
@@ -190,12 +191,15 @@ function Start-FocusWatch {
             #  - every exit is logged with the app/window switched to
             #  - exam LOCKS if away for ~0.75 s in a row, or on exit number $MaxExits
             $away = 0; $exits = 0
+            $selfPid = [uint32][System.Diagnostics.Process]::GetCurrentProcess().Id
             while ($true) {
                 Start-Sleep -Milliseconds 250
                 $fg = [EW.W]::GetForegroundWindow()
                 if ($fg -eq [System.IntPtr]::Zero) { continue }                         # mid-switch, no window yet
                 if ($fg -eq $mine -or $fg -eq $console) { $away = 0; continue }
                 $fpid = [uint32]0; [EW.W]::GetWindowThreadProcessId($fg, [ref]$fpid) | Out-Null
+                # the exam room's own picture viewer (a window of THIS process) is part of the exam
+                if ($fpid -eq $selfPid) { $away = 0; continue }
                 $pname = ""; try { $pname = (Get-Process -Id $fpid -ErrorAction Stop).ProcessName } catch { }
                 $sb = New-Object System.Text.StringBuilder 512; [EW.W]::GetWindowText($fg, $sb, 512) | Out-Null
                 $title = $sb.ToString()
@@ -599,7 +603,9 @@ function Edit-AnswerFullScreen($q) {
             [Console]::ResetColor()
             [Console]::SetCursorPosition(0, $H - 1)
             [Console]::ForegroundColor = 'Gray'
-            [Console]::Write((Fit-Text " Arrows/Home/End/PgUp/PgDn move   Tab indent   Ctrl+Z undo   Ctrl+K delete line   Ctrl+S save   F1 question   Esc back to menu" ($W - 1)))
+            $help = " Arrows/Home/End/PgUp/PgDn move   Tab indent   Ctrl+Z undo   Ctrl+K delete line   Ctrl+S save   F1 question   Esc back to menu"
+            if ($q.Image) { $help = " F2 PICTURE   F1 question   Arrows/Home/End/PgUp/PgDn move   Tab indent   Ctrl+Z undo   Ctrl+K delete line   Ctrl+S save   Esc menu" }
+            [Console]::Write((Fit-Text $help ($W - 1)))
             [Console]::ResetColor()
 
             [Console]::SetCursorPosition([Math]::Min($W - 1, $gw + $cx - $left), $cy - $top + 1)
@@ -639,6 +645,13 @@ function Edit-AnswerFullScreen($q) {
                     else { $ind = ([regex]::Match($line, '^ *')).Value.Length; if ($cx -ne $ind) { $cx = $ind } else { $cx = 0 } }
                 }
                 elseif ($key -eq "End") { if ($ctrl) { $cy = $L.Count - 1 }; $cx = $L[$cy].Length }
+                elseif ($key -eq "F2") {
+                    if ($q.Image) {
+                        if ($dirty) { Save-AnswerLines $path $L; $dirty = $false }
+                        Show-ExamImage $q
+                        $lastW = 0                                  # force a full redraw
+                    } else { $msg = "this question has no picture" }
+                }
                 elseif ($key -eq "F1" -or ($ctrl -and $key -eq "Q")) {
                     [Console]::ResetColor(); Clear-Host
                     Write-Host (" " + $q.Label + "   " + $q.Title) -ForegroundColor White
@@ -730,6 +743,82 @@ function Edit-AnswerFullScreen($q) {
     }
 }
 
+# ---------------- picture viewer ----------------
+# Shows a question's picture in a full-screen window of THIS process, kept on top of the exam window
+# and owned by it. The focus watcher treats it as part of the exam. Esc closes it.
+function Show-ExamImage($q) {
+    if (-not $q.Image) { return }
+    try {
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
+        $bytes = [Convert]::FromBase64String($q.Image)
+        $ms = New-Object System.IO.MemoryStream(, $bytes)
+        $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bmp.BeginInit(); $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $bmp.StreamSource = $ms; $bmp.EndInit(); $bmp.Freeze(); $ms.Dispose()
+        [xml]$vx = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Exam picture" WindowStyle="None" ResizeMode="NoResize" WindowState="Maximized" Topmost="True"
+        ShowInTaskbar="False" Background="#0F172A" FontFamily="Segoe UI" FontSize="14">
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="#1E3A8A" Padding="18,10">
+      <DockPanel>
+        <TextBlock x:Name="vHint" DockPanel.Dock="Right" Foreground="#BFDBFE" VerticalAlignment="Center"
+                   Text="Mouse wheel or + / -  zoom      0  fit to screen      Esc  back to the exam"/>
+        <TextBlock x:Name="vTitle" Foreground="White" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
+    </Border>
+    <ScrollViewer x:Name="vScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Focusable="False">
+      <Image x:Name="vImg" Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>
+"@
+        $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $vx))
+        $v = @{ W = $w; Img = $w.FindName("vImg"); Scroll = $w.FindName("vScroll"); Bmp = $bmp; Scale = 1.0 }
+        $w.FindName("vTitle").Text = ($q.Label + "   " + $q.Title + "   -   picture")
+        $v.Img.Source = $bmp
+        $v.Zoom = {
+            param([double]$s)
+            $v.Scale = [Math]::Max(0.05, [Math]::Min(8.0, $s))
+            $v.Img.Width = $v.Bmp.PixelWidth * $v.Scale; $v.Img.Height = $v.Bmp.PixelHeight * $v.Scale
+        }.GetNewClosure()
+        $v.Fit = {
+            $vw = $v.Scroll.ActualWidth - 24; $vh = $v.Scroll.ActualHeight - 24
+            if ($vw -le 0 -or $vh -le 0) { & $v.Zoom 1.0; return }
+            & $v.Zoom ([Math]::Min($vw / $v.Bmp.PixelWidth, $vh / $v.Bmp.PixelHeight))
+        }.GetNewClosure()
+        $w.Add_ContentRendered({ & $v.Fit }.GetNewClosure())
+        $w.Add_PreviewMouseWheel({ param($s, $e)
+            if ($e.Delta -gt 0) { & $v.Zoom ($v.Scale * 1.2) } else { & $v.Zoom ($v.Scale / 1.2) }
+            $e.Handled = $true }.GetNewClosure())
+        $w.Add_PreviewKeyDown({ param($s, $e)
+            $k = $e.Key.ToString()
+            if ($k -eq "Escape" -or $k -eq "Enter") { $v.W.Close() }
+            elseif ($k -eq "Add" -or $k -eq "OemPlus") { & $v.Zoom ($v.Scale * 1.2) }
+            elseif ($k -eq "Subtract" -or $k -eq "OemMinus") { & $v.Zoom ($v.Scale / 1.2) }
+            elseif ($k -eq "D0" -or $k -eq "NumPad0") { & $v.Fit }
+            $e.Handled = $true }.GetNewClosure())
+        # leaving the exam while the picture is open: close the picture at once so the lock screen shows
+        $tm = New-Object System.Windows.Threading.DispatcherTimer
+        $tm.Interval = [TimeSpan]::FromMilliseconds(250)
+        $tm.Add_Tick({ if ($Global:ExamSignal.Violation) { $v.W.Close() } }.GetNewClosure())
+        $w.Add_Closed({ $tm.Stop() }.GetNewClosure())
+        $tm.Start()
+        # owned by the exam window: on top of it, and the exam window gets the focus back when it closes
+        if ($OnWindows) { try { (New-Object System.Windows.Interop.WindowInteropHelper($w)).Owner = (Get-ExamWindow) } catch { } }
+        try { Add-Content -LiteralPath $FocusLog -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  viewed the picture of " + $q.Label) } catch { }
+        [void]$w.ShowDialog()
+    } catch {
+        Write-Host ""
+        Write-Host ("  The picture could not be shown (" + $_.Exception.Message + ").") -ForegroundColor Yellow
+        Write-Host "  Please tell your faculty." -ForegroundColor Yellow
+        Start-Sleep -Seconds 3
+    } finally {
+        Lock-ExamWindow
+    }
+    Assert-NoViolation              # left the exam while the picture was open -> lock screen
+}
+
 function Show-Question($q) {
     Banner ("Question " + $q.Num + " of " + $Questions.Count)
     Write-Host ""
@@ -737,12 +826,23 @@ function Show-Question($q) {
     Write-Host (" " + (Get-QInfo $q)) -ForegroundColor Gray
     Write-Host ""
     Write-Host $q.Text
+    if ($q.Image) {
+        Write-Host ""
+        Write-Host "   " -NoNewline
+        Write-Host " I " -BackgroundColor DarkMagenta -ForegroundColor White -NoNewline
+        Write-Host "  This question has a PICTURE - press I to view it (F2 inside the editor)." -ForegroundColor Magenta
+    }
     Line
     Write-Host "You write your answer right here in this window, in a full-screen editor:" -ForegroundColor Gray
     Write-Host "  arrow keys move the cursor, type normally, Esc returns to the menu." -ForegroundColor Gray
     Write-Host "Every change is saved automatically." -ForegroundColor Gray
     Write-Host ""
-    $go = Read-Exam "Start writing your answer now? (Y/n)"
+    while ($true) {
+        if ($q.Image) { $go = Read-Exam "Start writing your answer now? (Y/n, I = view the picture)" }
+        else { $go = Read-Exam "Start writing your answer now? (Y/n)" }
+        if ($q.Image -and $go.Trim() -eq "I") { Show-ExamImage $q; continue }      # -eq ignores case: i or I
+        break
+    }
     if ($go -eq "n" -or $go -eq "N") { return }
     $done = $false
     $redirected = $false; try { $redirected = [Console]::IsInputRedirected } catch { $redirected = $true }
@@ -1007,7 +1107,10 @@ function Run-StudentMenu($State) {
         Line
         $tw = [Math]::Max(16, [Math]::Min(52, (Get-ScreenWidth) - 52))
         foreach ($q in $Questions) {
-            $t = [string]$q.Title; if ($t.Length -gt $tw) { $t = $t.Substring(0, $tw - 3) + "..." }
+            $t = [string]$q.Title
+            $pt = ""; if ($q.Image) { $pt = " [picture]" }
+            if (($t + $pt).Length -gt $tw) { $t = $t.Substring(0, [Math]::Max(1, $tw - $pt.Length - 3)) + "..." }
+            $t = $t + $pt
             Write-Host ("   {0,3}  " -f $q.Num) -ForegroundColor Cyan -NoNewline
             Write-Host ("{0,-8}{1}" -f $q.Label, $t.PadRight($tw)) -ForegroundColor White -NoNewline
             Write-Host ("  {0,-8}{1,3} marks   " -f $LangInfo[$q.Type].Name, $q.Marks) -ForegroundColor DarkGray -NoNewline
