@@ -472,33 +472,52 @@ function Destroy-Room([string]$sealedPath, [string]$why) {
     Stop-FocusWatch
     $final = Join-Path $ScriptDir (Split-Path $sealedPath -Leaf)
     Move-Item -LiteralPath $sealedPath -Destination $final -Force
+    # ---- submission receipt: SHA-256 fingerprint of the sealed file ----
+    # The faculty app shows the same fingerprint for the file it evaluates. If the receipt and the
+    # faculty's fingerprint match, it is byte for byte the file that was submitted here; any change
+    # to the file (or a different file) gives a completely different fingerprint.
+    $fp = ""; try { $fp = (Get-FileHash -Algorithm SHA256 -LiteralPath $final).Hash.ToUpper() } catch { }
+    $receipt = ""; if ($fp) { $receipt = ($fp.Substring(0, 16) -split '(?<=\G.{4})(?=.)') -join "-" }
+    $when = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
     try { Remove-Item -LiteralPath $Room -Recurse -Force -ErrorAction Stop } catch { }
     foreach ($f in "exam.json", "Start_Exam.bat", "STUDENT_INSTRUCTIONS.txt") {
         $p = Join-Path $ScriptDir $f; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
     }
-    $note = @(("SUBMISSION - " + $Exam.Title), "", ("This exam was " + $why + " on " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "."),
-              "", "Hand this file to your faculty:", ("   " + (Split-Path $final -Leaf)), "",
-              "It is sealed (encrypted). It cannot be opened or changed - only the faculty's",
+    $note = @(("SUBMISSION - " + $Exam.Title), "",
+              ("Student        : " + $State.Name + " (" + $State.Enroll + ")"),
+              ("This exam was  : " + $why + " on " + $when), "",
+              "Hand this file to your faculty:", ("   " + (Split-Path $final -Leaf)), "",
+              ("RECEIPT CODE   : " + $receipt),
+              ("SHA-256        : " + $fp), "",
+              "Keep the receipt code. The faculty app shows the same code for the file it",
+              "marks - matching codes prove it is exactly the file you submitted.", "",
+              "The file is sealed (encrypted). It cannot be opened or changed - only the faculty's",
               "Exam Room Builder can read it. The exam room itself has been removed from this PC.")
     [System.IO.File]::WriteAllText((Join-Path $ScriptDir "HAND_THIS_FILE_TO_YOUR_FACULTY.txt"), (($note -join "`r`n") + "`r`n"), $Utf8NoBom)
     # finally the room script itself (PowerShell has already read it, so it can be deleted while running)
     if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }
     try { [Console]::TreatControlCAsInput = $false; [Console]::ResetColor() } catch { }
-    Clear-Host
-    Write-Host ("=" * 70) -ForegroundColor White
-    Write-Host ("  " + $Exam.Title) -ForegroundColor White
-    Write-Host ("  EXAM " + $why.ToUpper()) -ForegroundColor White
-    Write-Host ("=" * 70) -ForegroundColor White
+    Banner ("EXAM " + $why.ToUpper()) 'Success'
     Write-Host ""
-    Write-Host "  Your answers are sealed in the file:" -ForegroundColor White
-    Write-Host ("     " + (Split-Path $final -Leaf)) -ForegroundColor White
-    Write-Host "  in the folder:" -ForegroundColor White
-    Write-Host ("     " + $ScriptDir) -ForegroundColor White
+    Out-Style "   Your answers are sealed in the file:" 'Muted'
+    Out-Style ("   " + (Split-Path $final -Leaf)) 'Text' -Bold
+    Out-Style ("   in the folder  " + $ScriptDir) 'Dim'
     Write-Host ""
-    Write-Host "  Hand that file to your faculty. It cannot be opened or changed." -ForegroundColor Gray
-    Write-Host "  This exam room has been removed from this PC." -ForegroundColor Gray
+    if ($receipt) {
+        Write-PanelRow @()
+        Write-PanelRow @("   ", "Text", $Stripe, "Success", "  RECEIPT CODE   ", "Muted", $receipt, "Success!")
+        Write-PanelRow @("        SHA-256   ", "Dim", $fp, "Muted")
+        Write-PanelRow @()
+        Write-Host ""
+        Out-Style "   Write the receipt code down (it is also in HAND_THIS_FILE_TO_YOUR_FACULTY.txt)." 'Text'
+        Out-Style "   Your faculty sees the same code for your file - matching codes prove it is" 'Muted'
+        Out-Style "   exactly the file you submitted, unchanged." 'Muted'
+        Write-Host ""
+    }
+    Out-Style "   Hand the file to your faculty. It cannot be opened or changed." 'Muted'
+    Out-Style "   This exam room has been removed from this PC." 'Muted'
     Write-Host ""
-    Read-Host "  Press Enter to close" | Out-Null
+    Read-Host "   Press Enter to close" | Out-Null
     exit 0
 }
 

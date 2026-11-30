@@ -102,6 +102,14 @@ Works on Windows 10/11 as it is - nothing to install.
     REMOVES itself from the PC (answers, logs, the room). Only the sealed file
     and a "hand this file to your faculty" note remain. Students cannot open or
     change the sealed file - only Exam Room Builder (with the faculty password).
+  - RECEIPT CODE: when the file is sealed (final submit or faculty collect) the
+    room shows a receipt code like  3F9A-77C2-0B1E-D4A8  - the start of the
+    file's SHA-256 fingerprint. It is also written in
+    HAND_THIS_FILE_TO_YOUR_FACULTY.txt. Ask students to note it down.
+    The Evaluate window, each evaluation sheet and the class marks sheet show
+    the receipt code and full SHA-256 of the exact file that was marked. If a
+    student later disputes their marks, compare the codes: if they match, the
+    file you marked is byte for byte the file the student submitted.
   - Faculty "collect now": in the room press F (or X on the lock screen), type
     the faculty password, then REMOVE - the answers so far are sealed and the
     room is removed. Use it for a student who does not submit.

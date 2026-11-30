@@ -1786,6 +1786,14 @@ function Find-UnsubmittedRooms([string]$folder) {
     return ,$rooms
 }
 
+# The receipt code of a submitted file: the first 16 hex digits of its SHA-256 fingerprint in groups
+# of 4. The exam room shows the student the same code when the file is sealed - matching codes prove
+# that the file being marked is byte for byte the file that was submitted.
+function Get-ReceiptCode([string]$sha256) {
+    if (-not $sha256 -or $sha256.Length -lt 16) { return "" }
+    return (($sha256.ToUpper().Substring(0, 16) -split '(?<=\G.{4})(?=.)') -join "-")
+}
+
 # Read every sealed *.examsub (and older *_submission.zip) in a folder into evaluation records.
 # $rsa = the exam's private key (needed for sealed files).
 function Load-Submissions([string]$folder, $rsa = $null) {
@@ -1821,7 +1829,9 @@ function Load-Submissions([string]$folder, $rsa = $null) {
         $mf = $null; $mfFile = Join-Path $dir "manifest.json"
         if (-not $problem -and (Test-Path -LiteralPath $mfFile)) { try { $mf = [System.IO.File]::ReadAllText($mfFile) | ConvertFrom-Json } catch { } }
         $st = @{ Zip = $z.FullName; Dir = $dir; Enroll = ""; Name = ""; SubmittedAt = ""; Terminated = $false; Violations = 0; ExamCheck = ""; Log = @()
-                 Problem = $problem; Final = $false; Collected = $false; Parts = (New-Object System.Collections.ArrayList) }
+                 Problem = $problem; Final = $false; Collected = $false; Parts = (New-Object System.Collections.ArrayList)
+                 Sha256 = ""; Receipt = "" }
+        try { $st.Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $z.FullName).Hash.ToUpper(); $st.Receipt = Get-ReceiptCode $st.Sha256 } catch { }
         if ($hdr) { $st.Enroll = [string]$hdr.Enroll; $st.Name = [string]$hdr.Name; $st.SubmittedAt = [string]$hdr.SubmittedAt }
         if ($problem -like "TAMPERED*") { $st.ExamCheck = "TAMPERED" }
         if ($mf) {
@@ -1899,13 +1909,16 @@ function Save-AllMarks($students, [string]$folder) {
     $written = 0
     foreach ($st in $students) {
         if ($st.Problem) { continue }        # unreadable/tampered file: nothing to mark, and it must not overwrite the genuine one
-        $o.Students[$st.Enroll] = [ordered]@{ Name = $st.Name; Marks = @($st.Parts | ForEach-Object { $_.Marks }); Remarks = @($st.Parts | ForEach-Object { $_.Remark }) }
+        $o.Students[$st.Enroll] = [ordered]@{ Name = $st.Name; Marks = @($st.Parts | ForEach-Object { $_.Marks }); Remarks = @($st.Parts | ForEach-Object { $_.Remark })
+                                              Receipt = $st.Receipt; Sha256 = $st.Sha256; File = (Split-Path $st.Zip -Leaf) }
         $tt = Get-StudentTotal $st
         if (-not $tt.Done) { continue }
         $max = 0; foreach ($p in $st.Parts) { $max += $p.Max }
         $lines = @(("EVALUATION - " + $script:Exam.Title))
         if ($script:Exam.SubjectCode) { $lines += ("Subject code : " + $script:Exam.SubjectCode) }
-        $lines += @(("Student : " + $st.Name + " (" + $st.Enroll + ")"), ("Submitted at : " + $st.SubmittedAt), ("Evaluated at : " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")), "-----------------------------------------------")
+        $lines += @(("Student : " + $st.Name + " (" + $st.Enroll + ")"), ("Submitted at : " + $st.SubmittedAt), ("Evaluated at : " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")),
+                    ("File evaluated : " + (Split-Path $st.Zip -Leaf)), ("Receipt code : " + $st.Receipt), ("SHA-256 : " + $st.Sha256),
+                    "-----------------------------------------------")
         foreach ($p in $st.Parts) {
             $extra = ""; if ($null -ne $p.Total -and $p.Total -gt 0) { $extra = "   [tests " + $p.Passed + "/" + $p.Total + "]" }
             $lines += ("  " + $p.Label + " : " + $p.Marks + " / " + $p.Max + $extra + "   " + $p.Remark)
@@ -1938,6 +1951,8 @@ function Export-MarksSheet($students, [string]$path) {
         $r["Status"] = $(if ($st.Problem) { "ERROR - " + $st.Problem } elseif ($st.Terminated -and $st.Collected) { "Collected by faculty (locked - violation)" } elseif ($st.Terminated) { "LOCKED (violation)" } elseif ($st.Collected) { "Collected by faculty" } elseif ($st.Final) { "Final submission" } else { "Submitted" })
         $r["Window exits"] = $st.Violations
         $r["Fully marked"] = $(if ($tt.Done) { "Yes" } else { "No" })
+        $r["Receipt code"] = $st.Receipt
+        $r["SHA-256 of the file"] = $st.Sha256
         $rows += [pscustomobject]$r
     }
     $rows | Export-Csv -LiteralPath $path -NoTypeInformation -Encoding UTF8     # UTF-8 with BOM: Excel shows names correctly
@@ -2062,6 +2077,7 @@ function Show-EvStudent {
         $evStudentBox.IsEnabled = $true
         $evStudentBox.Header = ("Student: " + $st.Name + " (" + $st.Enroll + ")")
         $info = @("Submitted at " + $st.SubmittedAt)
+        if ($st.Receipt) { $info += ("Receipt code " + $st.Receipt) }
         if ($st.Problem) { $info += ("CANNOT OPEN THIS SUBMISSION: " + $st.Problem) }
         if ($st.Duplicate) { $info += ("WARNING: more than one file has enrollment " + $st.Enroll + " - check which one is genuine (file: " + (Split-Path $st.Zip -Leaf) + ")") }
         if ($st.Final) { $info += "final submission (sealed)" }
