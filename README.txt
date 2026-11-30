@@ -90,8 +90,13 @@ Works on Windows 10/11 as it is - nothing to install.
     back); F2 opens it from inside the editor. This does not count as leaving
     the exam, but switching to any other app while it is open still LOCKS the
     exam. Each time a picture is opened is written in the faculty log.
-  - R runs/tests an answer if the compiler is installed on that PC
-    (Java JDK, gcc/g++ for C/C++, Python). Programs are stopped after 10 s.
+  - R compiles and runs an answer if the compiler is installed on that PC
+    (Java JDK, gcc/g++ for C/C++, Python). The program runs right inside the
+    exam window like in a normal terminal: it shows its prompts and the student
+    types the input when it asks. Ctrl+C stops the program (never the exam);
+    it is stopped automatically after 2 minutes. R again runs it again.
+  - New code questions start with a ready skeleton for their language
+    (imports, main, reading input) - "Insert default starter code" in the app.
   - S is the FINAL submission (the student types SUBMIT): the answers are sealed
     (encrypted) into  <enrollment>_<subject>.examsub  and the exam room then
     REMOVES itself from the PC (answers, logs, the room). Only the sealed file
@@ -140,3 +145,14 @@ LIMITS
   The anti-cheat runs on the student's own PC: it deters and records, but a
   student who knows PowerShell could work around it. For high-stakes exams
   also use Windows Kiosk mode / Assigned Access or Safe Exam Browser.
+
+-------------------------------------------------------------------------------
+TRY IT FIRST
+-------------------------------------------------------------------------------
+  1. Right-click the downloaded zip > Properties > tick 'Unblock' > OK, then
+     extract the whole folder.
+  2. Double-click 'Exam Room Builder.bat'.
+  3. Open... > Samples\ComputerNetworks_Sample.exam.json  (password: demo@1234)
+  4. Generate question paper... / Generate exam room... / Evaluate submissions...
+  For your own exams set YOUR OWN password, and keep your saved exam file -
+  it is the only key that opens your students' sealed submissions.

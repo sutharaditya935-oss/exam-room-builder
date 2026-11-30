@@ -62,13 +62,57 @@ function Get-BloomIndex([string]$b) {
 }
 
 function Get-DefaultStarter([string]$type, [string]$className) {
-    switch ($type) {
-        "java"   { return "public class $className {`r`n    public static void main(String[] args) {`r`n        // write your code here`r`n    }`r`n}`r`n" }
-        "c"      { return "#include <stdio.h>`r`n`r`nint main(void) {`r`n    // write your code here`r`n    return 0;`r`n}`r`n" }
-        "cpp"    { return "#include <iostream>`r`nusing namespace std;`r`n`r`nint main() {`r`n    // write your code here`r`n    return 0;`r`n}`r`n" }
-        "python" { return "# write your code here`r`n" }
-        default  { return "" }
+    # a ready-to-run skeleton for each language: the usual imports, reading input, and where to write
+    $lines = switch ($type) {
+        "java" { @(
+            "import java.util.Scanner;",
+            "",
+            "public class $className {",
+            "    public static void main(String[] args) {",
+            "        Scanner sc = new Scanner(System.in);",
+            "",
+            "        // read the input, e.g.:  int n = sc.nextInt();   String line = sc.nextLine();",
+            "        // write your code here",
+            "",
+            "        sc.close();",
+            "    }",
+            "}") }
+        "c" { @(
+            "#include <stdio.h>",
+            "#include <stdlib.h>",
+            "#include <string.h>",
+            "",
+            "int main(void) {",
+            "    // read the input, e.g.:  int n; scanf(""%d"", &n);",
+            "    // write your code here",
+            "",
+            "    return 0;",
+            "}") }
+        "cpp" { @(
+            "#include <iostream>",
+            "#include <string>",
+            "#include <vector>",
+            "using namespace std;",
+            "",
+            "int main() {",
+            "    // read the input, e.g.:  int n; cin >> n;",
+            "    // write your code here",
+            "",
+            "    return 0;",
+            "}") }
+        "python" { @(
+            "def main():",
+            "    # read the input, e.g.:  n = int(input())   or   a, b = map(int, input().split())",
+            "    # write your code here",
+            "    pass",
+            "",
+            "",
+            "if __name__ == ""__main__"":",
+            "    main()") }
+        default { @() }
     }
+    if (-not $lines) { return "" }
+    return (($lines -join "`r`n") + "`r`n")
 }
 function Get-JavaClass([string]$starter) {
     $m = [regex]::Match([string]$starter, 'public\s+(?:final\s+|abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)')
@@ -1557,7 +1601,8 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "  unlock it. Your answers so far are kept.", "",
             "THE MENU",
             "  Type a question NUMBER to read it and write your answer.",
-            "  R  run / test one of your answers (optional; needs the compiler installed)",
+            "  R  run one of your answers (optional; needs the compiler installed). It runs right",
+            "     here like a normal terminal: type the input when it asks. Ctrl+C stops your program.",
             "  V  view all your answers      S  FINAL submit",
             "  I  view the picture of a question (when it has one; F2 inside the editor).",
             "     The picture opens inside the exam - this does NOT count as leaving it.",

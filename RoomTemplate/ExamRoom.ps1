@@ -26,7 +26,22 @@ try {
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint m);
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint m);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add);
 '@
+    # Ctrl+C guard for when a student's program runs: the EXAM swallows Ctrl+C / Ctrl+Break itself
+    # (a handler is not inherited, so the student's program still gets the normal Ctrl+C and stops).
+    try { Add-Type -ErrorAction Stop -TypeDefinition @'
+namespace ExamVT {
+    public static class CtrlGuard {
+        private delegate bool Handler(uint type);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool SetConsoleCtrlHandler(Handler h, bool add);
+        public static volatile bool Pressed;
+        private static readonly Handler Swallow = delegate (uint type) { if (type == 0 || type == 1) { Pressed = true; return true; } return false; };
+        public static bool On()  { Pressed = false; return SetConsoleCtrlHandler(Swallow, true); }
+        public static bool Off() { return SetConsoleCtrlHandler(Swallow, false); }
+    }
+}
+'@ } catch { }
     $vh = [ExamVT.Con]::GetStdHandle(-11); $vm = [uint32]0
     if ([ExamVT.Con]::GetConsoleMode($vh, [ref]$vm)) { $Global:VT = [ExamVT.Con]::SetConsoleMode($vh, ($vm -bor 0x0004)) }   # virtual terminal processing
 } catch { }
@@ -968,9 +983,45 @@ function Invoke-Program([string]$exe, [string]$arguments, [string]$dir, [string]
     $code = -1; if ($finished) { $code = $p.ExitCode }
     return @{ Out = $outTask.Result; Err = $errTask.Result; ExitCode = $code; TimedOut = (-not $finished); StartFailed = $false }
 }
-function Show-Text([string]$s, [string]$color) {
+function Show-Text([string]$s, [string]$tone = 'Text') {
     if (-not $s) { return }
-    foreach ($ln in ($s -split "`r?`n")) { if ($color) { Write-Host ("   " + $ln) -ForegroundColor $color } else { Write-Host ("   " + $ln) } }
+    foreach ($ln in ($s.TrimEnd() -split "`r?`n")) { Out-Style ("   " + $ln) $tone }
+}
+
+# Run the student's program INSIDE this window, like a normal terminal: it prints its prompts, the
+# student types the input when it asks, and the output appears live. Stopped after $limitSec seconds,
+# or at once if the student leaves the exam window.
+$RunLimitSec = 120
+function Invoke-Interactive([string]$exe, [string]$arguments, [string]$dir) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe; $psi.Arguments = $arguments; $psi.WorkingDirectory = $dir
+    $psi.UseShellExecute = $false            # no redirection: the program uses this console directly
+    # Normal line input while the program runs (Enter moves to a new line, typing is echoed), so Ctrl+C
+    # works like in any terminal: it stops the student's program. The exam itself swallows Ctrl+C with
+    # its guard, so Ctrl+C can never close the exam window. Without the guard Ctrl+C stays disabled.
+    $oldT = $true; $guard = $false
+    try { $oldT = [Console]::TreatControlCAsInput } catch { }
+    try { $guard = [ExamVT.CtrlGuard]::On() } catch { }
+    if ($guard) { try { [Console]::TreatControlCAsInput = $false } catch { } }
+    try {
+        try { $p = [System.Diagnostics.Process]::Start($psi) }
+        catch {
+            $msg = ($_.Exception.Message -replace '^Exception calling "Start" with "1" argument\(s\): ', '').Trim('"')
+            return @{ StartFailed = $true; Err = $msg }
+        }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew(); $why = ""
+        while (-not $p.WaitForExit(200)) {
+            if (Test-Violation) { $why = "violation"; break }
+            if ($sw.Elapsed.TotalSeconds -ge $RunLimitSec) { $why = "timeout"; break }
+        }
+        if ($why) { try { $p.Kill() } catch { }; [void]$p.WaitForExit(3000) }
+    } finally {
+        try { [Console]::TreatControlCAsInput = $oldT } catch { }
+        if ($guard) { Start-Sleep -Milliseconds 100; try { [void][ExamVT.CtrlGuard]::Off() } catch { } }   # let a pending Ctrl+C reach the guard first
+    }
+    $code = $null; if (-not $why) { $code = $p.ExitCode }
+    if (-not $why -and $guard) { try { if ([ExamVT.CtrlGuard]::Pressed) { $why = "ctrlc" } } catch { } }
+    return @{ StartFailed = $false; Stopped = $why; ExitCode = $code; Seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
 
 function Compile-Run($q) {
@@ -984,9 +1035,9 @@ function Compile-Run($q) {
         "java" {
             $javac = Find-Tool @("javac"); $java = Find-Tool @("java")
             if (-not $javac -or -not $java) { $missing = "a Java JDK (javac) - e.g. from https://adoptium.net"; break }
-            Out-Style ("Compiling " + $q.File + " ...") 'Muted'
+            Out-Style ("   Compiling " + $q.File + " ...") 'Muted'
             $r = Invoke-Program $javac $q.File $AnsDir "" 60
-            Show-Text ($r.Out + $r.Err) "White"
+            Show-Text ($r.Out + $r.Err) 'Warning'
             if ($r.ExitCode -ne 0) { $failed = $true; break }
             $run = @{ Exe = $java; Args = ("-cp . " + $q.Class) }
         }
@@ -994,9 +1045,9 @@ function Compile-Run($q) {
             if ($q.Type -eq "c") { $cc = Find-Tool @("gcc") } else { $cc = Find-Tool @("g++") }
             if (-not $cc) { $missing = "a C/C++ compiler (gcc / g++, e.g. MinGW-w64)"; break }
             $exeName = $q.Id + ".exe"
-            Out-Style ("Compiling " + $q.File + " ...") 'Muted'
+            Out-Style ("   Compiling " + $q.File + " ...") 'Muted'
             $r = Invoke-Program $cc ($q.File + " -o " + $exeName) $AnsDir "" 60
-            Show-Text ($r.Out + $r.Err) "White"
+            Show-Text ($r.Out + $r.Err) 'Warning'
             if ($r.ExitCode -ne 0) { $failed = $true; break }
             $run = @{ Exe = (Join-Path $AnsDir $exeName); Args = "" }
         }
@@ -1015,25 +1066,34 @@ function Compile-Run($q) {
         Out-Style "Compilation failed - fix the errors shown above and try again." 'Danger'
         [void](Read-Exam "Press Enter to return"); return
     }
-    Write-Host ""
-    Write-Host "Input for your program (optional): type each input line and press Enter." -ForegroundColor Gray
-    Write-Host "Finish with a line containing only a dot ( . ). If it needs no input, just type ." -ForegroundColor Gray
-    $inp = @()
-    while ($true) { $ln = Read-Exam "  input"; if ($ln.Trim() -eq ".") { break }; $inp += $ln }
-    Out-Style "--- program output ---" 'Muted'
-    $r = Invoke-Program $run.Exe $run.Args $AnsDir (($inp -join "`n") + "`n") 10
-    if ($r.StartFailed) { Start-Sleep -Milliseconds 1500; $r = Invoke-Program $run.Exe $run.Args $AnsDir (($inp -join "`n") + "`n") 10 }
-    if ($r.StartFailed) {
-        Out-Style ("   Your program could not be started on this PC (" + $r.Err + ").") 'Warning'
-        Out-Style "   This is a Windows restriction, not a mistake in your answer. Your answer is saved and you can still submit it." 'Warning'
-        Out-Style "----------------------" 'Muted'
-        [void](Read-Exam "Press Enter to return"); return
+    while ($true) {
+        Write-Host ""
+        Out-Style "   " -NoNewline; Out-Style " RUNNING " 'Success' 'Chip' -Bold -NoNewline
+        Out-Style ("   " + $q.File + "   " + $Bullet + "   type the input when your program asks for it   " + $Bullet + "   Ctrl+C stops it (max " + ($RunLimitSec / 60) + " min)") 'Muted'
+        Line
+        [Console]::ResetColor(); [Console]::CursorVisible = $true
+        $r = Invoke-Interactive $run.Exe $run.Args $AnsDir
+        if ($r.StartFailed) { Start-Sleep -Milliseconds 1500; $r = Invoke-Interactive $run.Exe $run.Args $AnsDir }
+        [Console]::ResetColor()
+        try { if ([Console]::CursorLeft -ne 0) { Write-Host "" } } catch { }
+        Line
+        if ($r.StartFailed) {
+            Out-Style ("   Your program could not be started on this PC (" + $r.Err + ").") 'Warning'
+            Out-Style "   This is a Windows restriction, not a mistake in your answer. Your answer is saved and you can still submit it." 'Muted'
+        }
+        elseif ($r.Stopped -eq "violation") { Assert-NoViolation }
+        elseif ($r.Stopped -eq "ctrlc") { Out-Style "   Program stopped with Ctrl+C." 'Muted' }
+        elseif ($r.Stopped -eq "timeout") { Out-Style ("   Stopped after " + ($RunLimitSec / 60) + " minutes - an endless loop, or still waiting for input?") 'Warning' }
+        elseif ($r.ExitCode -eq 0) { Out-Style ("   Program finished in " + $r.Seconds + " s.") 'Success' }
+        elseif ($r.ExitCode -eq -1073741510 -or $r.ExitCode -eq 3221225786) { Out-Style "   Program stopped with Ctrl+C." 'Muted' }   # STATUS_CONTROL_C_EXIT
+        else { Out-Style ("   Program ended with exit code " + $r.ExitCode + " after " + $r.Seconds + " s (a runtime error?).") 'Warning' }
+        Write-Host ""
+        # a program that read nothing may have left typed text in the input buffer: drop it
+        try { while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) } } catch { }
+        $again = (Read-Exam "   R = run again, Enter = back to the menu").Trim()
+        if ($again -ne "R") { return }
+        Banner ("Run " + $q.Id + "  -  " + $LangInfo[$q.Type].Name)
     }
-    Show-Text $r.Out ""
-    Show-Text $r.Err "White"
-    if ($r.TimedOut) { Out-Style "   (stopped after 10 seconds - endless loop, or waiting for more input?)" 'Warning' }
-    Out-Style "----------------------" 'Muted'
-    [void](Read-Exam "Press Enter to return")
 }
 
 function Review-Answers {
