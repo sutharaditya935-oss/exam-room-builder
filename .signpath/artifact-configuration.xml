@@ -4,7 +4,9 @@
      Paste this into SignPath (Project > Artifact configurations) after approval. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="Exam Room Builder.exe">
+    <!-- file metadata restrictions (required by SignPath Foundation): product name = project name,
+         product version = the version in launcher/Launcher.cs -->
+    <pe-file path="Exam Room Builder.exe" product-name="Exam Room Builder" product-version="1.0.0.0">
       <authenticode-sign />
     </pe-file>
   </zip-file>
