@@ -77,6 +77,10 @@ Works on Windows 10/11 as it is - nothing to install.
   - Students write answers INSIDE the window in a full-screen editor.
   - Leaving the window LOCKS the exam: the window shows EXAM VIOLATION and
     only the faculty password unlocks it (type U on the lock screen).
+  - Closing the exam window (X, Alt+F4, shutting the PC down) or quitting with Q
+    before the FINAL submit also counts as leaving: when the room is opened
+    again it shows the lock screen with the reason. Answers are never lost -
+    after the faculty unlocks it, the student continues where they were.
   - R runs/tests an answer if the compiler is installed on that PC
     (Java JDK, gcc/g++ for C/C++, Python). Programs are stopped after 10 s.
   - S is the FINAL submission (the student types SUBMIT): the answers are sealed

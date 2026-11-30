@@ -80,6 +80,18 @@ try { $Host.UI.RawUI.WindowTitle = "Exam Room - " + $Exam.Title } catch { }
 # For a hard lock use Windows Kiosk / Assigned Access or Safe Exam Browser.
 $FocusLog = Join-Path $Room "focus_violations.log"
 $TermFlag = Join-Path $Room ".terminated"
+# present while an exam session is running. If it is still there when the room starts, the previous
+# session ended WITHOUT a final submission (window closed, Alt+F4, PC shut down) -> that counts as leaving.
+$SessionFlag = Join-Path $Room ".session"
+
+# Record that the student left the exam and lock it (the lock screen appears / appears on the next start).
+function Write-ExamViolation([string]$reason, [string]$detail) {
+    $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    try { Add-Content -LiteralPath $FocusLog -Value ($ts + "  student left the exam window -> " + $detail) } catch { }
+    try { Set-Content -LiteralPath (Join-Path $Room "EXAM_ENDED_VIOLATION.txt") -Encoding UTF8 -Value ("EXAM LOCKED DUE TO A VIOLATION`r`nReason: " + $reason + "`r`nTime: " + $ts) } catch { }
+    try { Set-Content -LiteralPath $TermFlag -Value $ts -Encoding UTF8 } catch { }
+    $Global:ExamSignal.Violation = $true
+}
 $Global:FocusWatcher = $null
 # shared with the background watcher: it sets Violation=$true, the room then shows the lock screen
 $Global:ExamSignal = [hashtable]::Synchronized(@{ Violation = $false })
@@ -912,7 +924,7 @@ function Show-LockScreen($State) {
     $when = ""; try { $when = (Get-Content -LiteralPath $TermFlag -Raw).Trim() } catch { }
     $details = @()
     $vf = Join-Path $Room "EXAM_ENDED_VIOLATION.txt"
-    if (Test-Path -LiteralPath $vf) { $details = @(Get-Content -LiteralPath $vf | Where-Object { $_ -match '^(Switched to|Time)' }) }
+    if (Test-Path -LiteralPath $vf) { $details = @(Get-Content -LiteralPath $vf | Where-Object { $_ -match '^(Reason|Switched to|Time)' }) }
     $State.Terminated = $true; $State.TerminatedAt = $when; Save-State $State
     Build-ViolationZip $State $when          # partial answers + proof are packed (sealed) for the faculty right away
     $zip = Get-PackagePath $State
@@ -927,7 +939,7 @@ function Show-LockScreen($State) {
         Write-Host "   #                                                      #" -ForegroundColor Red
         Write-Host "   ########################################################" -ForegroundColor Red
         Write-Host ""
-        Write-Host "   You left the exam window during the exam." -ForegroundColor Red
+        Write-Host "   You left the exam before the final submission." -ForegroundColor Red
         foreach ($d in $details) { Write-Host ("   " + $d) -ForegroundColor Yellow }
         Write-Host ""
         Write-Host "   You cannot continue on your own. Please call your faculty." -ForegroundColor Yellow
@@ -985,7 +997,7 @@ function Run-StudentMenu($State) {
         if ($SubmissionKey) { Write-Host "     S  FINAL submit (your answers are sealed and this room is removed)" }
         else { Write-Host "     S  Submit my answers for evaluation" }
         Write-Host "     F  Faculty"
-        Write-Host "     Q  Quit"
+        Write-Host "     Q  Quit (LOCKS the exam - only the faculty can reopen it)"
         Write-Host ""
         $c = (Read-Exam "Choose").Trim().ToUpper()
         if ($c -match '^\d+$') {
@@ -1002,7 +1014,17 @@ function Run-StudentMenu($State) {
             "V" { Review-Answers }
             "S" { Submit-Answers $State }
             "F" { Faculty-Menu $State }
-            "Q" { return }
+            "Q" {
+                # quitting before the final submission = leaving the exam -> it is locked
+                Write-Host ""
+                Write-Host "  Quitting now LOCKS your exam - it counts as leaving the exam." -ForegroundColor Yellow
+                Write-Host "  Only the faculty can unlock it. To hand in your answers use S (Final submit) instead." -ForegroundColor Yellow
+                $qc = (Read-Exam "Type QUIT to quit and lock the exam, or just press Enter to go back").Trim()
+                if ($qc -ceq "QUIT") {
+                    Write-ExamViolation "the student quit the exam (Q) before the final submission" "[quit the exam with Q]"
+                    throw "EXAM_VIOLATION"
+                }
+            }
             default { }
         }
     }
@@ -1015,6 +1037,11 @@ $State = Load-State
 if ($Faculty) {
     Write-Host "Evaluation is done in the faculty app: Exam Room Builder -> 'Evaluate submissions'." -ForegroundColor Yellow
     return
+}
+
+# ---- the previous session ended without a final submission (window closed / Alt+F4 / PC shut down) ----
+if ((Test-Path -LiteralPath $SessionFlag) -and -not (Test-Path -LiteralPath $TermFlag)) {
+    Write-ExamViolation "the exam window was closed before the final submission" "[the exam window was closed]"
 }
 
 # ---- a previous run was ended for a violation: show the lock screen first ----
@@ -1048,10 +1075,13 @@ try {
                 Write-Host "  WARNING: if you leave this window (Alt+Tab / open another tab or app)," -ForegroundColor Red
                 Write-Host "  your exam is LOCKED immediately, recorded as a VIOLATION, and reported" -ForegroundColor Red
                 Write-Host "  to your faculty. You write your answers INSIDE this window - never leave it." -ForegroundColor Red
+                Write-Host "  Closing this window or quitting before the FINAL submit also LOCKS the exam." -ForegroundColor Red
                 Write-Host ""
                 [void](Read-Exam "  Press Enter to begin")
             }
             $intro = $false
+            # the exam is now running: if this window disappears without a final submission, the next start locks
+            if (-not (Test-Path -LiteralPath $SessionFlag)) { try { Set-Content -LiteralPath $SessionFlag -Value (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") -Encoding UTF8 } catch { } }
             Run-StudentMenu $State
             break                                   # student chose Q
         } catch {
