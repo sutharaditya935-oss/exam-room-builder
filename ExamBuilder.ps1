@@ -238,75 +238,340 @@ function Get-QShortTitle($q, [int]$max = 48) {
     return $t
 }
 
+# ---------------- look (shared by every window of the app) ----------------
+# Modern light theme: navy header, white cards, rounded inputs and buttons. Icons come from the
+# "Segoe MDL2 Assets" font that ships with Windows 10 and 11 (a button shows the glyph in its Tag).
+$UiStyles = @"
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="#1E293B"/>
+      <Setter Property="BorderBrush" Value="#CBD5E1"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="12,6"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6"/>
+              <Border x:Name="Ov" Background="{TemplateBinding Foreground}" CornerRadius="6" Opacity="0"/>
+              <StackPanel Orientation="Horizontal" Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}">
+                <TextBlock x:Name="Ic" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontFamily="Segoe MDL2 Assets" FontWeight="Normal" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+              </StackPanel>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="{x:Null}"><Setter TargetName="Ic" Property="Visibility" Value="Collapsed"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Ov" Property="Opacity" Value="0.10"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Ov" Property="Opacity" Value="0.20"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#60A5FA"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#2563EB"/><Setter Property="BorderBrush" Value="#2563EB"/><Setter Property="Foreground" Value="White"/>
+    </Style>
+    <Style x:Key="Success" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#16A34A"/><Setter Property="BorderBrush" Value="#16A34A"/><Setter Property="Foreground" Value="White"/>
+    </Style>
+    <Style x:Key="Warn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#D97706"/><Setter Property="BorderBrush" Value="#D97706"/><Setter Property="Foreground" Value="White"/>
+    </Style>
+    <Style x:Key="Violet" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#7C3AED"/><Setter Property="BorderBrush" Value="#7C3AED"/><Setter Property="Foreground" Value="White"/>
+    </Style>
+    <Style x:Key="Ghost" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#14FFFFFF"/><Setter Property="BorderBrush" Value="#33FFFFFF"/><Setter Property="Foreground" Value="White"/>
+    </Style>
+
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="#0F172A"/>
+      <Setter Property="BorderBrush" Value="#CBD5E1"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="6,5"/>
+      <Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#94A3B8"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#2563EB"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Background" Value="#F1F5F9"/><Setter Property="Foreground" Value="#64748B"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="#0F172A"/>
+      <Setter Property="BorderBrush" Value="#CBD5E1"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="6,5"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="PasswordBox">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#94A3B8"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#2563EB"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="#0F172A"/>
+      <Setter Property="MinHeight" Value="31"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="Bd" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6">
+                      <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" Data="M0,0 L4,4 L8,0" Stroke="#64748B" StrokeThickness="1.6"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#94A3B8"/></Trigger>
+                      <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#2563EB"/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter x:Name="Cp" IsHitTestVisible="False" Margin="9,0,26,0" VerticalAlignment="Center"
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+              <TextBox x:Name="PART_EditableTextBox" Style="{x:Null}" Visibility="Hidden" Margin="5,0,24,0" VerticalAlignment="Center"
+                       Background="Transparent" BorderThickness="0" Foreground="#0F172A" IsReadOnly="{TemplateBinding IsReadOnly}"/>
+              <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                <Border Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Margin="0,3,0,0" Padding="0,3"
+                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                  <ScrollViewer><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsEditable" Value="True">
+                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Cp" Property="Visibility" Value="Hidden"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem"><Setter Property="Padding" Value="10,5"/></Style>
+    <Style TargetType="CheckBox"><Setter Property="Foreground" Value="#334155"/><Setter Property="Cursor" Value="Hand"/></Style>
+
+    <Style TargetType="GroupBox">
+      <Setter Property="Padding" Value="16,14"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="GroupBox">
+            <Grid>
+              <Border CornerRadius="10" Background="White" BorderBrush="#E2E8F0" BorderThickness="1">
+                <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="2" Direction="270" Opacity="0.07" Color="#0F172A"/></Border.Effect>
+              </Border>
+              <DockPanel Margin="{TemplateBinding Padding}">
+                <ContentPresenter x:Name="Hd" DockPanel.Dock="Top" ContentSource="Header" Margin="0,0,0,10"
+                                  TextElement.FontSize="16" TextElement.FontWeight="SemiBold" TextElement.Foreground="#0F172A"/>
+                <ContentPresenter/>
+              </DockPanel>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Header" Value="{x:Null}"><Setter TargetName="Hd" Property="Visibility" Value="Collapsed"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="TabControl">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabControl">
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Background="#EEF2F7" CornerRadius="8" Padding="3" Margin="0,0,0,8">
+                <UniformGrid IsItemsHost="True" Rows="1"/>
+              </Border>
+              <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+            </DockPanel>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TabItem">
+      <Setter Property="Foreground" Value="#64748B"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabItem">
+            <Border x:Name="Bd" CornerRadius="6" Padding="10,7" Background="Transparent">
+              <ContentPresenter ContentSource="Header" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#1E293B"/></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="White"/>
+                <Setter Property="Foreground" Value="#1D4ED8"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ListBox">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Foreground" Value="#1E293B"/>
+      <Setter Property="Margin" Value="0,1"/>
+      <Setter Property="Padding" Value="8,5"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="Bd" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="3,0,0,0" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#F1F5F9"/></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="#DBEAFE"/>
+                <Setter TargetName="Bd" Property="BorderBrush" Value="#2563EB"/>
+                <Setter Property="Foreground" Value="#1E3A8A"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="DataGrid">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#E2E8F0"/>
+      <Setter Property="RowBackground" Value="White"/>
+      <Setter Property="AlternatingRowBackground" Value="#F8FAFC"/>
+      <Setter Property="HorizontalGridLinesBrush" Value="#EEF2F7"/>
+      <Setter Property="VerticalGridLinesBrush" Value="#EEF2F7"/>
+      <Setter Property="MinRowHeight" Value="28"/>
+    </Style>
+    <Style TargetType="DataGridColumnHeader">
+      <Setter Property="Background" Value="#F1F5F9"/>
+      <Setter Property="Foreground" Value="#475569"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="8,7"/>
+      <Setter Property="BorderBrush" Value="#E2E8F0"/>
+      <Setter Property="BorderThickness" Value="0,0,1,1"/>
+    </Style>
+    <Style TargetType="DataGridCell">
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="6,4"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="DataGridCell">
+            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center"/></Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#DBEAFE"/><Setter Property="Foreground" Value="#0F172A"/></Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="Lbl" TargetType="TextBlock">
+      <Setter Property="Margin" Value="0,10,0,4"/>
+      <Setter Property="Foreground" Value="#334155"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="12.5"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#64748B"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+"@
+# the navy gradient used by every header bar
+$UiHeaderBrush = '<LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#0F172A" Offset="0"/><GradientStop Color="#1E3A8A" Offset="1"/></LinearGradientBrush>'
+
 # ---------------- window ----------------
 [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Exam Room Builder" Width="1260" Height="840" MinWidth="1060" MinHeight="660"
-        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#F3F5F8">
+        Title="Exam Room Builder" Width="1320" Height="860" MinWidth="1180" MinHeight="680"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#F1F5F9" Foreground="#0F172A">
   <Window.Resources>
-    <Style TargetType="Button">
-      <Setter Property="Padding" Value="10,5"/>
-      <Setter Property="Margin" Value="0,0,6,0"/>
-      <Setter Property="Cursor" Value="Hand"/>
-    </Style>
-    <Style TargetType="TextBox"><Setter Property="Padding" Value="4,3"/></Style>
-    <Style TargetType="GroupBox">
-      <Setter Property="Padding" Value="8"/>
-      <Setter Property="Background" Value="White"/>
-      <Setter Property="BorderBrush" Value="#C9D1DB"/>
-    </Style>
-    <Style x:Key="Lbl" TargetType="TextBlock">
-      <Setter Property="Margin" Value="0,7,0,3"/>
-      <Setter Property="Foreground" Value="#2B3A4A"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-    </Style>
-    <Style x:Key="Hint" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="#6B7785"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="TextWrapping" Value="Wrap"/>
-    </Style>
+$UiStyles
   </Window.Resources>
   <DockPanel>
-    <Border DockPanel.Dock="Top" Background="#1F4E79" Padding="12,9">
+    <Border DockPanel.Dock="Top" Padding="18,12">
+      <Border.Background>$UiHeaderBrush</Border.Background>
       <DockPanel>
-        <TextBlock Text="Exam Room Builder" Foreground="White" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,20,0"/>
-        <StackPanel Orientation="Horizontal">
-          <Button x:Name="btnNew" Content="New exam"/>
-          <Button x:Name="btnOpen" Content="Open..."/>
-          <Button x:Name="btnSave" Content="Save"/>
-          <Button x:Name="btnSaveAs" Content="Save as..."/>
-          <Button x:Name="btnEvaluate" Content="Evaluate submissions..." FontWeight="SemiBold"
-                  Background="#5B3FA0" Foreground="White" BorderBrush="#5B3FA0" Margin="12,0,6,0"/>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,24,0">
+          <Border Width="38" Height="38" CornerRadius="9" Background="#2563EB" Margin="0,0,12,0">
+            <TextBlock Text="&#xE7BE;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Exam Room Builder" Foreground="White" FontSize="17" FontWeight="SemiBold"/>
+            <TextBlock Text="Create &#183; Print &#183; Run &#183; Evaluate" Foreground="#93C5FD" FontSize="12"/>
+          </StackPanel>
         </StackPanel>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-          <Button x:Name="btnPaper" Content="Generate question paper..." FontWeight="SemiBold"
-                  Background="#B85C00" Foreground="White" BorderBrush="#B85C00" Padding="14,5"/>
-          <Button x:Name="btnGenerate" Content="Generate exam room..." FontWeight="SemiBold" Margin="0"
-                  Background="#2E7D4F" Foreground="White" BorderBrush="#2E7D4F" Padding="14,5"/>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="btnNew" Style="{StaticResource Ghost}" Tag="&#xE710;" Content="New" ToolTip="Start a new exam"/>
+          <Button x:Name="btnOpen" Style="{StaticResource Ghost}" Tag="&#xE838;" Content="Open" ToolTip="Open a saved exam (.exam.json)"/>
+          <Button x:Name="btnSave" Style="{StaticResource Ghost}" Tag="&#xE74E;" Content="Save" ToolTip="Save this exam"/>
+          <Button x:Name="btnSaveAs" Style="{StaticResource Ghost}" Tag="&#xE792;" Content="Save as" ToolTip="Save this exam under a new name"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button x:Name="btnEvaluate" Style="{StaticResource Violet}" Tag="&#xE73E;" Content="Evaluate submissions" ToolTip="Open the students' sealed submissions and mark them"/>
+          <Button x:Name="btnPaper" Style="{StaticResource Warn}" Tag="&#xE749;" Content="Question paper" ToolTip="Generate the question paper (faculty + student version, .docx and PDF)"/>
+          <Button x:Name="btnGenerate" Style="{StaticResource Success}" Tag="&#xE8F4;" Content="Generate exam room" Margin="0" ToolTip="Create the student exam room and the faculty folder"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Bottom" Background="#E3E8EE" Padding="12,5">
-      <TextBlock x:Name="txtStatus" Text="Ready."/>
+    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="18,7">
+      <TextBlock x:Name="txtStatus" Text="Ready." Foreground="#475569"/>
     </Border>
-    <Grid Margin="10">
+    <Grid Margin="16">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="370"/>
-        <ColumnDefinition Width="10"/>
+        <ColumnDefinition Width="390"/>
+        <ColumnDefinition Width="16"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
 
       <Grid Grid.Column="0">
         <Grid.RowDefinitions>
-          <RowDefinition Height="Auto" MaxHeight="420"/>
-          <RowDefinition Height="8"/>
+          <RowDefinition Height="Auto" MaxHeight="450"/>
+          <RowDefinition Height="14"/>
           <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <TabControl Grid.Row="0" Background="White" BorderBrush="#C9D1DB">
-          <TabItem x:Name="tabRoom" Header="  Exam room  ">
-            <StackPanel Margin="8">
-              <TextBlock Style="{StaticResource Lbl}" Text="Exam title *  (shown in the student room)" Margin="0,0,0,3"/>
+        <GroupBox Grid.Row="0" Padding="12">
+        <TabControl>
+          <TabItem x:Name="tabRoom" Header="Exam room">
+            <StackPanel Margin="2,0,2,2">
+              <TextBlock Style="{StaticResource Lbl}" Text="Exam title *  (shown in the student room)" Margin="0,2,0,4"/>
               <TextBox x:Name="txtTitle"/>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -317,8 +582,8 @@ function Get-QShortTitle($q, [int]$max = 48) {
                 <StackPanel Grid.Column="2">
                   <TextBlock Style="{StaticResource Lbl}" Text="Lock after"/>
                   <StackPanel Orientation="Horizontal">
-                    <ComboBox x:Name="cmbExits" Width="52"/>
-                    <TextBlock Text=" window exit(s)" VerticalAlignment="Center"/>
+                    <ComboBox x:Name="cmbExits" Width="64" ToolTip="Quick exits allowed before the exam locks. Staying away about 0.75 s always locks."/>
+                    <TextBlock Text="  window exit(s)" VerticalAlignment="Center" Foreground="#475569"/>
                   </StackPanel>
                 </StackPanel>
               </Grid>
@@ -327,16 +592,16 @@ function Get-QShortTitle($q, [int]$max = 48) {
               <TextBlock Style="{StaticResource Lbl}" Text="Faculty password * (unlock + evaluate)"/>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                <PasswordBox x:Name="pwd1" Grid.Column="0" Padding="4,3" ToolTip="Password"/>
-                <PasswordBox x:Name="pwd2" Grid.Column="2" Padding="4,3" ToolTip="Type it again"/>
+                <PasswordBox x:Name="pwd1" Grid.Column="0" ToolTip="Password"/>
+                <PasswordBox x:Name="pwd2" Grid.Column="2" ToolTip="Type it again"/>
               </Grid>
               <TextBlock x:Name="lblPwd" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
             </StackPanel>
           </TabItem>
-          <TabItem x:Name="tabPaper" Header="  Question paper  ">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="370">
-              <StackPanel Margin="8,8,14,8">
-                <TextBlock Style="{StaticResource Lbl}" Text="University" Margin="0,0,0,3"/>
+          <TabItem x:Name="tabPaper" Header="Question paper">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="360">
+              <StackPanel Margin="2,0,12,2">
+                <TextBlock Style="{StaticResource Lbl}" Text="University" Margin="0,2,0,4"/>
                 <TextBox x:Name="txtUniversity"/>
                 <TextBlock Style="{StaticResource Lbl}" Text="Institute"/>
                 <TextBox x:Name="txtInstitute"/>
@@ -360,24 +625,27 @@ function Get-QShortTitle($q, [int]$max = 48) {
                   <TextBox x:Name="wb3" Margin="0,0,4,0"/><TextBox x:Name="wb4" Margin="0,0,4,0"/><TextBox x:Name="wb5"/>
                 </UniformGrid>
                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                  <TextBlock Text="Course outcomes on the paper: CO1 to CO" VerticalAlignment="Center"/>
-                  <ComboBox x:Name="cmbCOCount" Width="50"/>
+                  <TextBlock Text="Course outcomes on the paper: CO1 to CO  " VerticalAlignment="Center" Foreground="#475569"/>
+                  <ComboBox x:Name="cmbCOCount" Width="64"/>
                 </StackPanel>
               </StackPanel>
             </ScrollViewer>
           </TabItem>
         </TabControl>
+        </GroupBox>
         <GroupBox Header="Questions" Grid.Row="2">
           <DockPanel>
-            <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
-              <Button x:Name="btnAddMain" Content="+ Main question (Q)" Margin="0,4,6,0"/>
-              <Button x:Name="btnAddSub" Content="+ Sub-part" Margin="0,4,6,0"/>
-              <Button x:Name="btnRemoveQ" Content="Remove" Margin="0,4,6,0"/>
-              <Button x:Name="btnUpQ" Content="Up" Margin="0,4,6,0"/>
-              <Button x:Name="btnDownQ" Content="Down" Margin="0,4,0,0"/>
+            <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+              <Button x:Name="btnAddMain" Style="{StaticResource Primary}" Tag="&#xE710;" Content="Main question (Q)" Margin="0,4,8,0"/>
+              <Button x:Name="btnAddSub" Tag="&#xE710;" Content="Sub-part" Margin="0,4,8,0"/>
+              <Button x:Name="btnRemoveQ" Tag="&#xE74D;" Content="Remove" Margin="0,4,8,0" Foreground="#B91C1C"/>
+              <Button x:Name="btnUpQ" Tag="&#xE74A;" Content="Up" Margin="0,4,8,0" ToolTip="Move up"/>
+              <Button x:Name="btnDownQ" Tag="&#xE74B;" Content="Down" Margin="0,4,0,0" ToolTip="Move down"/>
             </WrapPanel>
-            <TextBlock x:Name="lblTotal" DockPanel.Dock="Bottom" Margin="0,6,0,0" FontWeight="SemiBold" Foreground="#1F4E79" TextWrapping="Wrap"/>
-            <ListBox x:Name="lstQuestions" BorderBrush="#C9D1DB"/>
+            <Border DockPanel.Dock="Bottom" Margin="0,8,0,0" Background="#EFF6FF" CornerRadius="6" Padding="10,7">
+              <TextBlock x:Name="lblTotal" FontWeight="SemiBold" Foreground="#1E40AF" TextWrapping="Wrap"/>
+            </Border>
+            <ListBox x:Name="lstQuestions"/>
           </DockPanel>
         </GroupBox>
       </Grid>
@@ -430,24 +698,24 @@ function Get-QShortTitle($q, [int]$max = 48) {
           <TextBlock Grid.Row="2" Style="{StaticResource Lbl}" Text="Question text *  (printed on the paper and shown to the student)"/>
           <TextBox x:Name="txtQText" Grid.Row="3" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
           <DockPanel Grid.Row="4" Margin="0,8,0,3">
-            <Button x:Name="btnDefaultStarter" DockPanel.Dock="Right" Content="Insert default starter code" Padding="8,2" Margin="0"/>
+            <Button x:Name="btnDefaultStarter" DockPanel.Dock="Right" Tag="&#xE943;" Content="Insert default starter code" Padding="10,4" Margin="0"/>
             <TextBlock x:Name="lblStarter" Style="{StaticResource Lbl}" Margin="0" VerticalAlignment="Center" Text="Starter code  (the student's answer file starts with this)"/>
           </DockPanel>
           <TextBox x:Name="txtStarter" Grid.Row="5" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" FontSize="13"
-                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#FBFCFD"/>
+                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#F8FAFC"/>
           <StackPanel Grid.Row="6" Margin="0,8,0,3">
             <TextBlock Style="{StaticResource Lbl}" Margin="0" Text="Test cases  (optional - for auto-grading)"/>
             <TextBlock x:Name="lblTests" Style="{StaticResource Hint}"/>
           </StackPanel>
           <DataGrid x:Name="dgTests" Grid.Row="7" AutoGenerateColumns="False" CanUserAddRows="True" CanUserDeleteRows="True"
-                    HeadersVisibility="All" RowHeaderWidth="18" GridLinesVisibility="Horizontal" BorderBrush="#C9D1DB">
+                    HeadersVisibility="All" RowHeaderWidth="18" GridLinesVisibility="Horizontal">
             <DataGrid.Columns>
               <DataGridTemplateColumn Header="Input (what the program reads)" Width="*">
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate><TextBlock Text="{Binding Input}" FontFamily="Consolas" TextWrapping="Wrap" Margin="3,2"/></DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
-                  <DataTemplate><TextBox Text="{Binding Input, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" FontFamily="Consolas" TextWrapping="Wrap"/></DataTemplate>
+                  <DataTemplate><TextBox Style="{x:Null}" BorderThickness="0" Text="{Binding Input, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" FontFamily="Consolas" TextWrapping="Wrap"/></DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
               </DataGridTemplateColumn>
               <DataGridTemplateColumn Header="Expected output (what it must print)" Width="*">
@@ -455,7 +723,7 @@ function Get-QShortTitle($q, [int]$max = 48) {
                   <DataTemplate><TextBlock Text="{Binding Expected}" FontFamily="Consolas" TextWrapping="Wrap" Margin="3,2"/></DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
                 <DataGridTemplateColumn.CellEditingTemplate>
-                  <DataTemplate><TextBox Text="{Binding Expected, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" FontFamily="Consolas" TextWrapping="Wrap"/></DataTemplate>
+                  <DataTemplate><TextBox Style="{x:Null}" BorderThickness="0" Text="{Binding Expected, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" FontFamily="Consolas" TextWrapping="Wrap"/></DataTemplate>
                 </DataGridTemplateColumn.CellEditingTemplate>
               </DataGridTemplateColumn>
             </DataGrid.Columns>
@@ -583,7 +851,7 @@ function Refresh-List([int]$select) {
         for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
             $item = New-Object System.Windows.Controls.ListBoxItem
             $item.Content = Format-QItem $i $labels
-            $item.Padding = New-Object System.Windows.Thickness(4, 3, 4, 3)
+            $item.Padding = New-Object System.Windows.Thickness(10, 7, 10, 7)
             if ($i -eq 0 -or $script:Exam.Questions[$i].NewMain) { $item.FontWeight = [System.Windows.FontWeights]::SemiBold }
             [void]$lstQuestions.Items.Add($item)
         }
@@ -640,14 +908,26 @@ function Read-ExamDetails {
 function Ask-Password([string]$message) {
     [xml]$px = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Faculty password" SizeToContent="Height" Width="440" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
-        FontFamily="Segoe UI" FontSize="13" Background="White" ShowInTaskbar="False">
-  <StackPanel Margin="16">
-    <TextBlock x:Name="pMsg" TextWrapping="Wrap" Margin="0,0,0,10"/>
-    <PasswordBox x:Name="pBox" Padding="4,4"/>
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-      <Button x:Name="pOk" Content="OK" Width="80" IsDefault="True" Margin="0,0,8,0" Padding="0,4"/>
-      <Button x:Name="pCancel" Content="Cancel" Width="80" IsCancel="True" Padding="0,4"/>
+        Title="Faculty password" SizeToContent="Height" Width="460" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
+        FontFamily="Segoe UI" FontSize="13" Background="White" Foreground="#0F172A" ShowInTaskbar="False">
+  <Window.Resources>
+$UiStyles
+  </Window.Resources>
+  <StackPanel>
+    <Border Padding="20,14">
+      <Border.Background>$UiHeaderBrush</Border.Background>
+      <StackPanel Orientation="Horizontal">
+        <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="#93C5FD" VerticalAlignment="Center" Margin="0,0,12,0"/>
+        <TextBlock Text="Faculty password" FontSize="16" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
+      </StackPanel>
+    </Border>
+    <StackPanel Margin="20,16,20,18">
+      <TextBlock x:Name="pMsg" TextWrapping="Wrap" Margin="0,0,0,12" Foreground="#334155"/>
+      <PasswordBox x:Name="pBox" Padding="8,7"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+        <Button x:Name="pCancel" Content="Cancel" Width="90" IsCancel="True"/>
+        <Button x:Name="pOk" Style="{StaticResource Primary}" Content="OK" Width="90" IsDefault="True" Margin="0"/>
+      </StackPanel>
     </StackPanel>
   </StackPanel>
 </Window>
@@ -844,7 +1124,10 @@ function Show-FirstMissing([bool]$forPaper) {
     if ($tab) {
         $tab.IsSelected = $true
         # focus after the tab has drawn its contents
-        [void]$window.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Input, [Action]{ [void]$target.Focus() }.GetNewClosure())
+        # (closures cannot see script variables, so the window is passed in as a local)
+        $win = $window
+        [void]$win.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::ContextIdle, [Action]{
+            $win.UpdateLayout(); [void]$target.Focus(); [void][System.Windows.Input.Keyboard]::Focus($target) }.GetNewClosure())
     }
 }
 
@@ -1220,7 +1503,7 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "TO EVALUATE",
             "  1. Collect the students' <enrollment>_<subject>.examsub files (one per student)",
             "     into one folder.",
-            "  2. Open this exam in Exam Room Builder and click 'Evaluate submissions...'.",
+            "  2. Open this exam in Exam Room Builder and click 'Evaluate submissions'.",
             "  3. Choose that folder and type the faculty password. Run the tests, mark,",
             "     'Save marks' - this also updates ONE class marks sheet (CSV for Excel,",
             "     one row per student) in that folder.",
@@ -1533,37 +1816,42 @@ function Export-MarksSheet($students, [string]$path) {
 [xml]$EvalXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Evaluate submissions" Width="1280" Height="820" MinWidth="1000" MinHeight="600"
-        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" Background="#F3F5F8">
+        Title="Evaluate submissions" Width="1320" Height="840" MinWidth="1120" MinHeight="620"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" Background="#F1F5F9" Foreground="#0F172A">
   <Window.Resources>
-    <Style TargetType="Button"><Setter Property="Padding" Value="10,5"/><Setter Property="Margin" Value="0,0,6,0"/><Setter Property="Cursor" Value="Hand"/></Style>
-    <Style TargetType="GroupBox"><Setter Property="Padding" Value="8"/><Setter Property="Background" Value="White"/><Setter Property="BorderBrush" Value="#C9D1DB"/></Style>
+$UiStyles
   </Window.Resources>
   <DockPanel>
-    <Border DockPanel.Dock="Top" Background="#5B3FA0" Padding="12,9">
+    <Border DockPanel.Dock="Top" Padding="18,12">
+      <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#1E1B4B" Offset="0"/><GradientStop Color="#5B21B6" Offset="1"/></LinearGradientBrush></Border.Background>
       <DockPanel>
-        <TextBlock x:Name="evTitle" Text="Evaluate submissions" Foreground="White" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,20,0"/>
-        <StackPanel Orientation="Horizontal">
-          <Button x:Name="evChoose" Content="Choose submissions folder..."/>
-          <Button x:Name="evRunAll" Content="Run tests for ALL students"/>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,24,0">
+          <Border Width="38" Height="38" CornerRadius="9" Background="#7C3AED" Margin="0,0,12,0">
+            <TextBlock Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="20" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="evTitle" Text="Evaluate submissions" Foreground="White" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </StackPanel>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-          <Button x:Name="evSave" Content="Save marks" FontWeight="SemiBold" Background="#2E7D4F" Foreground="White" BorderBrush="#2E7D4F"/>
-          <Button x:Name="evCsv" Content="Export marks sheet (Excel CSV)..." Margin="0"/>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="evChoose" Style="{StaticResource Ghost}" Tag="&#xE838;" Content="Choose submissions folder"/>
+          <Button x:Name="evRunAll" Style="{StaticResource Ghost}" Tag="&#xE768;" Content="Run tests for ALL students"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button x:Name="evSave" Style="{StaticResource Success}" Tag="&#xE74E;" Content="Save marks"/>
+          <Button x:Name="evCsv" Style="{StaticResource Ghost}" Tag="&#xE896;" Content="Export marks sheet" Margin="0" ToolTip="Save a copy of the class marks sheet (Excel CSV)"/>
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Bottom" Background="#E3E8EE" Padding="12,5"><TextBlock x:Name="evStatus" Text="Choose the folder that contains the students' *_submission.zip files."/></Border>
-    <Grid Margin="10">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="470"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="18,7"><TextBlock x:Name="evStatus" Foreground="#475569" Text="Choose the folder that contains the students' *_submission.zip files."/></Border>
+    <Grid Margin="16">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="610"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <GroupBox Header="Students" Grid.Column="0">
         <DataGrid x:Name="evStudents" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
-                  GridLinesVisibility="Horizontal" BorderBrush="#C9D1DB" CanUserAddRows="False">
+                  GridLinesVisibility="Horizontal" CanUserAddRows="False">
           <DataGrid.Columns>
             <DataGridTextColumn Header="Enrollment" Binding="{Binding Enrollment}" Width="105"/>
             <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*"/>
-            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="112"/>
-            <DataGridTextColumn Header="Exits" Binding="{Binding Exits}" Width="40"/>
+            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="140"/>
+            <DataGridTextColumn Header="Exits" Binding="{Binding Exits}" Width="50"/>
             <DataGridTextColumn Header="Exam" Binding="{Binding Exam}" Width="78"/>
             <DataGridTextColumn Header="Marks" Binding="{Binding Marks}" Width="62"/>
           </DataGrid.Columns>
@@ -1575,28 +1863,30 @@ function Export-MarksSheet($students, [string]$path) {
             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
             <RowDefinition Height="3*"/><RowDefinition Height="Auto"/><RowDefinition Height="2*"/><RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
-          <TextBlock x:Name="evInfo" Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,6"/>
-          <DockPanel Grid.Row="1" Margin="0,0,0,6">
-            <Button x:Name="evRunOne" DockPanel.Dock="Right" Content="Run tests for this student" Margin="6,0,0,0" VerticalAlignment="Top"/>
-            <ListBox x:Name="evParts" Height="130" BorderBrush="#C9D1DB"/>
+          <TextBlock x:Name="evInfo" Grid.Row="0" TextWrapping="Wrap" Margin="0,0,0,8" Foreground="#334155"/>
+          <DockPanel Grid.Row="1" Margin="0,0,0,8">
+            <Button x:Name="evRunOne" DockPanel.Dock="Right" Style="{StaticResource Primary}" Tag="&#xE768;" Content="Run tests for this student" Margin="10,0,0,0" VerticalAlignment="Top"/>
+            <Border BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Background="#F8FAFC" Padding="4">
+              <ListBox x:Name="evParts" Height="124"/>
+            </Border>
           </DockPanel>
-          <TextBlock x:Name="evAnswerLbl" Grid.Row="2" FontWeight="SemiBold" Text="Answer" Margin="0,2,0,3"/>
-          <TextBox x:Name="evAnswer" Grid.Row="3" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Background="#FBFCFD"
+          <TextBlock x:Name="evAnswerLbl" Grid.Row="2" FontWeight="SemiBold" Foreground="#334155" Text="Answer" Margin="0,2,0,4"/>
+          <TextBox x:Name="evAnswer" Grid.Row="3" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Background="#F8FAFC"
                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
-          <TextBlock Grid.Row="4" FontWeight="SemiBold" Text="Test results" Margin="0,8,0,3"/>
-          <TextBox x:Name="evTests" Grid.Row="5" IsReadOnly="True" FontFamily="Consolas" FontSize="12" Background="#FBFCFD"
+          <TextBlock Grid.Row="4" FontWeight="SemiBold" Foreground="#334155" Text="Test results" Margin="0,10,0,4"/>
+          <TextBox x:Name="evTests" Grid.Row="5" IsReadOnly="True" FontFamily="Consolas" FontSize="12" Background="#F8FAFC"
                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
-          <Grid Grid.Row="6" Margin="0,10,0,0">
+          <Grid Grid.Row="6" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="70"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <TextBlock Grid.Column="0" Text="Marks " FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <TextBox x:Name="evMarks" Grid.Column="1" Padding="4,3" FontSize="14"/>
+            <TextBox x:Name="evMarks" Grid.Column="1" FontSize="14" FontWeight="SemiBold"/>
             <TextBlock x:Name="evMax" Grid.Column="2" Text=" / 0" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="14"/>
-            <Button x:Name="evUseSuggested" Grid.Column="3" Content="Use suggested"/>
+            <Button x:Name="evUseSuggested" Grid.Column="3" Tag="&#xE8FB;" Content="Use suggested"/>
             <TextBlock Grid.Column="4" Text="Remark " FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,0,0"/>
-            <TextBox x:Name="evRemark" Grid.Column="5" Padding="4,3"/>
+            <TextBox x:Name="evRemark" Grid.Column="5"/>
           </Grid>
         </Grid>
       </GroupBox>

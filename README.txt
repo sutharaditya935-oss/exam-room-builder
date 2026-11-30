@@ -36,8 +36,8 @@ Works on Windows 10/11 as it is - nothing to install.
       print. Double-click a cell to edit. Test cases stay in YOUR exam file -
       they are never copied into the student room.
 
-  Save / Save as... stores the exam as  <name>.exam.json  - open it again
-  later with Open... to change it or to make a new version.
+  Save / Save as stores the exam as  <name>.exam.json  - open it again
+  later with Open to change it or to make a new version.
 
   Q.1 / Q.2 and sub-parts
     "+ Main question (Q)" starts Q.1, Q.2 ...; "+ Sub-part" adds (a), (b) ...
@@ -50,7 +50,7 @@ Works on Windows 10/11 as it is - nothing to install.
   Fill in the "Question paper" tab (university, institute, examination,
   subject name, date, semester, time, set, instructions, Bloom % weightage,
   number of COs). Give every question its CO and Bloom level (BL).
-  Click "Generate question paper..." and choose a folder. It writes:
+  Click "Question paper" and choose a folder. It writes:
     <code> <subject> Question Paper Faculty Set A.docx / .pdf
         - with Marks, CO and BL columns and the CO and Bloom distribution
           tables (all totals are calculated for you)
@@ -62,7 +62,7 @@ Works on Windows 10/11 as it is - nothing to install.
 -------------------------------------------------------------------------------
 2. GENERATE THE EXAM ROOM
 -------------------------------------------------------------------------------
-  Click "Generate exam room..." and choose a folder. It creates:
+  Click "Generate exam room" and choose a folder. It creates:
 
     <exam>_StudentRoom\       give this to the students / lab PCs
     <exam>_StudentRoom.zip    the same thing as one zip file
@@ -95,7 +95,7 @@ Works on Windows 10/11 as it is - nothing to install.
 -------------------------------------------------------------------------------
 4. EVALUATE (in the app - recommended)
 -------------------------------------------------------------------------------
-  Open the exam in Exam Room Builder, click "Evaluate submissions..." and
+  Open the exam in Exam Room Builder, click "Evaluate submissions" and
   choose the folder with the students' sealed *.examsub files - they may also be
   inside sub-folders (e.g. you collected the whole student-room folders); the
   same file collected twice counts once. Type the faculty password once - it

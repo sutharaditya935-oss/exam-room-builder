@@ -267,17 +267,36 @@ function Ensure-Room {
     }
 }
 
-function Line { Write-Host ("-" * 70) -ForegroundColor DarkGray }
-function Banner([string]$sub) {
+# ---- screen look: full-width colour bars, key "chips", thin rules ----
+function Get-ScreenWidth { try { return [Math]::Max(40, [Console]::WindowWidth - 1) } catch { return 79 } }
+function Write-Bar([string]$text, [string]$bg = 'DarkBlue', [string]$fg = 'White') {
+    $w = Get-ScreenWidth
+    $t = "  " + $text; if ($t.Length -gt $w) { $t = $t.Substring(0, $w) }
+    try { Write-Host $t.PadRight($w) -BackgroundColor $bg -ForegroundColor $fg } catch { Write-Host $t }
+}
+function Line { Write-Host ("   " + ([string][char]0x2500 * [Math]::Min(90, (Get-ScreenWidth) - 6))) -ForegroundColor DarkGray }
+function Write-Key([string]$k, [string]$text, [string]$color = 'Gray') {
+    Write-Host "   " -NoNewline
+    Write-Host (" " + $k + " ") -BackgroundColor DarkCyan -ForegroundColor White -NoNewline
+    Write-Host ("  " + $text) -ForegroundColor $color
+}
+function Banner([string]$sub, [string]$bg = 'DarkBlue') {
     Clear-Host
-    Write-Host ("=" * 70) -ForegroundColor Cyan
-    Write-Host ("  " + $Exam.Title) -ForegroundColor Cyan
     $info = @()
     if ($Exam.SubjectCode) { $info += ("Subject code " + $Exam.SubjectCode) }
     if ($Exam.Institution) { $info += [string]$Exam.Institution }
-    if ($info.Count) { Write-Host ("  " + ($info -join "  -  ")) -ForegroundColor Cyan }
-    if ($sub) { Write-Host ("  " + $sub) -ForegroundColor Cyan }
-    Write-Host ("=" * 70) -ForegroundColor Cyan
+    Write-Bar "" $bg
+    Write-Bar ("EXAM ROOM   " + $Exam.Title) $bg 'White'
+    if ($info.Count) { Write-Bar ($info -join "   |   ") $bg 'Gray' }
+    if ($sub) { Write-Bar $sub $bg 'Yellow' }
+    Write-Bar "" $bg
+}
+# an answer counts as written when it is no longer empty and differs from the starter code
+function Test-Answered($q) {
+    try {
+        $a = [System.IO.File]::ReadAllText((AnswerPath $q)).Trim()
+        return [bool]($a -and $a -ne ([string]$q.Starter).Trim())
+    } catch { return $false }
 }
 function Get-QInfo($q) {
     $parts = @($LangInfo[$q.Type].Name)
@@ -551,8 +570,8 @@ function Edit-AnswerFullScreen($q) {
             [Console]::CursorVisible = $false
 
             [Console]::SetCursorPosition(0, 0)
-            [Console]::BackgroundColor = 'DarkCyan'; [Console]::ForegroundColor = 'White'
-            [Console]::Write((Fit-Text (" " + $q.Label + "  " + $q.Title + "      [" + $q.File + "]") ($W - 1)))
+            [Console]::BackgroundColor = 'DarkBlue'; [Console]::ForegroundColor = 'White'
+            [Console]::Write((Fit-Text ("  " + $q.Label + "   " + $q.Title + "      " + $LangInfo[$q.Type].Name + "  |  " + $q.Marks + " marks  |  " + $q.File) ($W - 1)))
             [Console]::ResetColor()
 
             for ($r = 0; $r -lt $rows; $r++) {
@@ -931,13 +950,11 @@ function Show-LockScreen($State) {
     $note = ""
     while ($true) {
         try { [Console]::ResetColor(); [Console]::CursorVisible = $true } catch { }
-        Banner "EXAM LOCKED"
+        Banner "EXAM LOCKED" 'DarkRed'
         Write-Host ""
-        Write-Host "   ########################################################" -ForegroundColor Red
-        Write-Host "   #                                                      #" -ForegroundColor Red
-        Write-Host "   #     EXAM VIOLATION  -  YOUR EXAM HAS BEEN LOCKED     #" -ForegroundColor Red
-        Write-Host "   #                                                      #" -ForegroundColor Red
-        Write-Host "   ########################################################" -ForegroundColor Red
+        Write-Bar "" 'Red'
+        Write-Bar "EXAM VIOLATION  -  YOUR EXAM HAS BEEN LOCKED" 'Red' 'White'
+        Write-Bar "" 'Red'
         Write-Host ""
         Write-Host "   You left the exam before the final submission." -ForegroundColor Red
         foreach ($d in $details) { Write-Host ("   " + $d) -ForegroundColor Yellow }
@@ -982,22 +999,31 @@ function Show-LockScreen($State) {
 function Run-StudentMenu($State) {
     while ($true) {
         Lock-ExamWindow
-        Banner ("Student: " + $State.Name + " (" + $State.Enroll + ")")
+        Banner ("Student: " + $State.Name + "   (" + $State.Enroll + ")")
         Write-Host ""
-        Write-Host ("   QUESTIONS  (" + $Questions.Count + " questions, " + $TotalMarks + " marks in total)") -ForegroundColor White
+        $done = @($Questions | Where-Object { Test-Answered $_ }).Count
+        Write-Host "   QUESTIONS" -ForegroundColor White -NoNewline
+        Write-Host ("      " + $Questions.Count + " questions  |  " + $TotalMarks + " marks  |  " + $done + " of " + $Questions.Count + " answered") -ForegroundColor DarkGray
+        Line
+        $tw = [Math]::Max(16, [Math]::Min(52, (Get-ScreenWidth) - 52))
         foreach ($q in $Questions) {
-            $t = $q.Title; if ($t.Length -gt 55) { $t = $t.Substring(0, 52) + "..." }
-            Write-Host ("   {0,3}  {1,-7} {2}   [{3}, {4} marks]" -f $q.Num, $q.Label, $t, $LangInfo[$q.Type].Name, $q.Marks) -ForegroundColor White
+            $t = [string]$q.Title; if ($t.Length -gt $tw) { $t = $t.Substring(0, $tw - 3) + "..." }
+            Write-Host ("   {0,3}  " -f $q.Num) -ForegroundColor Cyan -NoNewline
+            Write-Host ("{0,-8}{1}" -f $q.Label, $t.PadRight($tw)) -ForegroundColor White -NoNewline
+            Write-Host ("  {0,-8}{1,3} marks   " -f $LangInfo[$q.Type].Name, $q.Marks) -ForegroundColor DarkGray -NoNewline
+            if (Test-Answered $q) { Write-Host "answered" -ForegroundColor Green } else { Write-Host "not answered" -ForegroundColor DarkYellow }
         }
-        if ($State.Submitted -and -not $SubmissionKey) { Write-Host ("`n   (submitted at " + $State.SubmittedAt + " - you may resubmit to update)") -ForegroundColor DarkGray }
+        Line
+        if ($State.Submitted -and -not $SubmissionKey) { Write-Host ("   (submitted at " + $State.SubmittedAt + " - you may resubmit to update)") -ForegroundColor DarkGray }
         Write-Host ""
-        Write-Host "   Type a question NUMBER to read it and write your answer, or:"
-        Write-Host "     R  Run / test one of my answers (optional; needs the compiler installed)"
-        Write-Host "     V  View all my answers"
-        if ($SubmissionKey) { Write-Host "     S  FINAL submit (your answers are sealed and this room is removed)" }
-        else { Write-Host "     S  Submit my answers for evaluation" }
-        Write-Host "     F  Faculty"
-        Write-Host "     Q  Quit (LOCKS the exam - only the faculty can reopen it)"
+        Write-Host "   Type a question NUMBER to read it and write your answer, or:" -ForegroundColor White
+        Write-Host ""
+        Write-Key "R" "Run / test one of my answers (optional; needs the compiler installed)"
+        Write-Key "V" "View all my answers"
+        if ($SubmissionKey) { Write-Key "S" "FINAL submit (your answers are sealed and this room is removed)" 'White' }
+        else { Write-Key "S" "Submit my answers for evaluation" 'White' }
+        Write-Key "F" "Faculty"
+        Write-Key "Q" "Quit (LOCKS the exam - only the faculty can reopen it)" 'DarkYellow'
         Write-Host ""
         $c = (Read-Exam "Choose").Trim().ToUpper()
         if ($c -match '^\d+$') {
@@ -1067,11 +1093,13 @@ try {
         Start-FocusWatch
         try {
             if ($intro -and $OnWindows) {
-                Banner ("Student: " + $State.Name + " (" + $State.Enroll + ")")
+                Banner ("Student: " + $State.Name + "   (" + $State.Enroll + ")")
                 Write-Host ""
                 Write-Host ("  This exam has " + $Questions.Count + " question(s), " + $TotalMarks + " marks in total.") -ForegroundColor White
                 Write-Host ""
-                Write-Host "  EXAM MODE is ON. This window is maximized and kept on top." -ForegroundColor Yellow
+                Write-Bar "EXAM MODE IS ON" 'DarkYellow' 'White'
+                Write-Host ""
+                Write-Host "  This window is maximized and kept on top." -ForegroundColor Yellow
                 Write-Host "  WARNING: if you leave this window (Alt+Tab / open another tab or app)," -ForegroundColor Red
                 Write-Host "  your exam is LOCKED immediately, recorded as a VIOLATION, and reported" -ForegroundColor Red
                 Write-Host "  to your faculty. You write your answers INSIDE this window - never leave it." -ForegroundColor Red
