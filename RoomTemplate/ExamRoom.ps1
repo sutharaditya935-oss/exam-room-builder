@@ -17,11 +17,80 @@ $SubDir    = Join-Path $Room "SUBMISSION"
 $StateFile = Join-Path $Room ".state.json"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)   # answer files are written without a BOM (javac rejects one)
 
+# ==================== look ====================
+# A calm, modern dark palette. Uses 24-bit colour (Windows Terminal and Windows 10/11 consoles); on an
+# old console that cannot do it, each tone falls back to a plain console colour.
+$Global:VT = $false
+try {
+    Add-Type -Name Con -Namespace ExamVT -ErrorAction Stop -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int n);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr h, out uint m);
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr h, uint m);
+'@
+    $vh = [ExamVT.Con]::GetStdHandle(-11); $vm = [uint32]0
+    if ([ExamVT.Con]::GetConsoleMode($vh, [ref]$vm)) { $Global:VT = [ExamVT.Con]::SetConsoleMode($vh, ($vm -bor 0x0004)) }   # virtual terminal processing
+} catch { }
+$Pal = @{                       # tone = hex colour, fallback console colour
+    Text    = @('E6E9EF', 'White');   Muted  = @('9AA4B5', 'Gray');   Dim     = @('5B6475', 'DarkGray')
+    Rule    = @('2E3544', 'DarkGray'); Accent = @('7AA2F7', 'Cyan');   Success = @('7DD3A8', 'Green')
+    Warning = @('E8C07D', 'Yellow');   Danger = @('F7768E', 'Red')
+    Panel   = @('161B26', $null);      Chip   = @('262F42', $null)
+    DangerBg = @('3A1D27', $null);     WarningBg = @('332A1A', $null)
+}
+$Esc = [char]27
+function Get-Sgr([string]$fg, [string]$bg = "", [bool]$bold = $false) {
+    if (-not $Global:VT) { return "" }
+    $s = $Esc + "[0"
+    if ($bold) { $s += ";1" }
+    foreach ($p in @(@($fg, "38"), @($bg, "48"))) {
+        if ($p[0] -and $Pal.ContainsKey($p[0])) {
+            $h = $Pal[$p[0]][0]
+            $s += (";{0};2;{1};{2};{3}" -f $p[1], [Convert]::ToInt32($h.Substring(0, 2), 16), [Convert]::ToInt32($h.Substring(2, 2), 16), [Convert]::ToInt32($h.Substring(4, 2), 16))
+        }
+    }
+    return $s + "m"
+}
+$SgrReset = ""; if ($Global:VT) { $SgrReset = $Esc + "[0m" }
+# write text in a tone (and optional background tone)
+function Out-Style([string]$text, [string]$fg = 'Text', [string]$bg = "", [switch]$Bold, [switch]$NoNewline) {
+    if ($Global:VT) { Write-Host ((Get-Sgr $fg $bg $Bold) + $text + $SgrReset) -NoNewline:$NoNewline; return }
+    $c = 'Gray'; if ($fg -and $Pal.ContainsKey($fg) -and $Pal[$fg][1]) { $c = $Pal[$fg][1] }
+    Write-Host $text -ForegroundColor $c -NoNewline:$NoNewline
+}
+# the same, written straight to the console at the cursor (used by the full-screen editor, no newline)
+$ConFallbackBg = @{ Panel = 'DarkGray'; Chip = 'DarkGray'; DangerBg = 'DarkRed'; WarningBg = 'DarkYellow' }
+function Write-Con([string]$text, [string]$fg = 'Text', [string]$bg = "", [bool]$bold = $false) {
+    if ($Global:VT) { [Console]::Write((Get-Sgr $fg $bg $bold) + $text + $SgrReset); return }
+    if ($fg -and $Pal.ContainsKey($fg) -and $Pal[$fg][1]) { [Console]::ForegroundColor = $Pal[$fg][1] }
+    if ($bg -and $ConFallbackBg.ContainsKey($bg)) { [Console]::BackgroundColor = $ConFallbackBg[$bg] }
+    [Console]::Write($text); [Console]::ResetColor()
+}
+function Write-ConRow([string[]]$parts, [string]$bg, [int]$width) {
+    $used = 0
+    for ($i = 0; $i + 1 -lt @($parts).Count; $i += 2) {
+        $t = [string]$parts[$i]; $tone = [string]$parts[$i + 1]; $b = $tone.EndsWith("!"); $tone = $tone.TrimEnd("!")
+        if ($used + $t.Length -gt $width) { $t = $t.Substring(0, [Math]::Max(0, $width - $used)) }
+        if ($t) { Write-Con $t $tone $bg $b; $used += $t.Length }
+    }
+    if ($width -gt $used) { Write-Con (" " * ($width - $used)) 'Text' $bg }
+}
+# a full-width row on a background tone, built from text/tone pairs ("Text!" = bold)
+function Write-PanelRow([string[]]$parts, [string]$bg = 'Panel') {
+    $w = 79; try { $w = [Math]::Max(40, [Console]::WindowWidth - 1) } catch { }
+    $used = 0
+    for ($i = 0; $i + 1 -lt @($parts).Count; $i += 2) {
+        $t = [string]$parts[$i]; $tone = [string]$parts[$i + 1]; $b = $tone.EndsWith("!"); $tone = $tone.TrimEnd("!")
+        if ($used + $t.Length -gt $w) { $t = $t.Substring(0, [Math]::Max(0, $w - $used)) }
+        Out-Style $t $tone $bg -Bold:$b -NoNewline; $used += $t.Length
+    }
+    Out-Style (" " * [Math]::Max(0, $w - $used)) 'Text' $bg
+}
+
 # ==================== load the exam ====================
 function Fail-Start([string]$msg) {
     Write-Host ""
-    Write-Host ("  " + $msg) -ForegroundColor Red
-    Write-Host "  Ask your faculty for a new copy of this exam room." -ForegroundColor Yellow
+    Out-Style ("  " + $msg) 'Danger'
+    Out-Style "  Ask your faculty for a new copy of this exam room." 'Warning'
     Read-Host "  Press Enter to close" | Out-Null
     exit 1
 }
@@ -271,29 +340,33 @@ function Ensure-Room {
     }
 }
 
-# ---- screen look: full-width colour bars, key "chips", thin rules ----
+# ---- screen pieces: header panel, thin rules, tinted notice bands, key chips ----
 function Get-ScreenWidth { try { return [Math]::Max(40, [Console]::WindowWidth - 1) } catch { return 79 } }
-function Write-Bar([string]$text, [string]$bg = 'DarkBlue', [string]$fg = 'White') {
-    $w = Get-ScreenWidth
-    $t = "  " + $text; if ($t.Length -gt $w) { $t = $t.Substring(0, $w) }
-    try { Write-Host $t.PadRight($w) -BackgroundColor $bg -ForegroundColor $fg } catch { Write-Host $t }
+$Bullet = [string][char]0x00B7      # middle dot
+$Stripe = [string][char]0x258C      # left half block: the accent stripe
+# a soft tinted band for the few things that must stand out: 'Danger' (exam locked) or 'Warning' (exam mode)
+function Write-Bar([string]$text, [string]$tone = 'Danger') {
+    Write-PanelRow @() ($tone + "Bg")
+    Write-PanelRow @("  ", "Text", $Stripe, $tone, ("  " + $text), ($tone + "!")) ($tone + "Bg")
+    Write-PanelRow @() ($tone + "Bg")
 }
-function Line { Write-Host ("   " + ([string][char]0x2500 * [Math]::Min(90, (Get-ScreenWidth) - 6))) -ForegroundColor DarkGray }
-function Write-Key([string]$k, [string]$text, [string]$color = 'Gray') {
-    Write-Host "   " -NoNewline
-    Write-Host (" " + $k + " ") -BackgroundColor DarkCyan -ForegroundColor White -NoNewline
-    Write-Host ("  " + $text) -ForegroundColor $color
+function Line { Out-Style ("   " + ([string][char]0x2500 * [Math]::Min(96, (Get-ScreenWidth) - 6))) 'Rule' }
+function Write-Key([string]$k, [string]$text, [string]$tone = 'Muted') {
+    Out-Style "   " -NoNewline
+    Out-Style (" " + $k + " ") 'Accent' 'Chip' -Bold -NoNewline
+    Out-Style ("  " + $text) $tone
 }
-function Banner([string]$sub, [string]$bg = 'DarkBlue') {
+# the header panel on every screen: accent stripe, exam title, subject line, and what this screen is
+function Banner([string]$sub, [string]$tone = 'Accent') {
     Clear-Host
     $info = @()
     if ($Exam.SubjectCode) { $info += ("Subject code " + $Exam.SubjectCode) }
     if ($Exam.Institution) { $info += [string]$Exam.Institution }
-    Write-Bar "" $bg
-    Write-Bar ("EXAM ROOM   " + $Exam.Title) $bg 'White'
-    if ($info.Count) { Write-Bar ($info -join "   |   ") $bg 'Gray' }
-    if ($sub) { Write-Bar $sub $bg 'Yellow' }
-    Write-Bar "" $bg
+    Write-PanelRow @()
+    Write-PanelRow @("  ", "Text", $Stripe, $tone, "  EXAM ROOM   ", "Dim", [string]$Exam.Title, "Text!")
+    if ($info.Count) { Write-PanelRow @(("     " + ($info -join ("  " + $Bullet + "  "))), "Muted") }
+    if ($sub) { Write-PanelRow @(("     " + $sub), ($tone + "!")) }
+    Write-PanelRow @()
 }
 # an answer counts as written when it is no longer empty and differs from the starter code
 function Test-Answered($q) {
@@ -388,7 +461,7 @@ function Destroy-Room([string]$sealedPath, [string]$why) {
     foreach ($f in "exam.json", "Start_Exam.bat", "STUDENT_INSTRUCTIONS.txt") {
         $p = Join-Path $ScriptDir $f; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
     }
-    $note = @("SUBMISSION - " + $Exam.Title, "", ("This exam was " + $why + " on " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "."),
+    $note = @(("SUBMISSION - " + $Exam.Title), "", ("This exam was " + $why + " on " + (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "."),
               "", "Hand this file to your faculty:", ("   " + (Split-Path $final -Leaf)), "",
               "It is sealed (encrypted). It cannot be opened or changed - only the faculty's",
               "Exam Room Builder can read it. The exam room itself has been removed from this PC.")
@@ -397,15 +470,15 @@ function Destroy-Room([string]$sealedPath, [string]$why) {
     if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }
     try { [Console]::TreatControlCAsInput = $false; [Console]::ResetColor() } catch { }
     Clear-Host
-    Write-Host ("=" * 70) -ForegroundColor Green
-    Write-Host ("  " + $Exam.Title) -ForegroundColor Green
-    Write-Host ("  EXAM " + $why.ToUpper()) -ForegroundColor Green
-    Write-Host ("=" * 70) -ForegroundColor Green
+    Write-Host ("=" * 70) -ForegroundColor White
+    Write-Host ("  " + $Exam.Title) -ForegroundColor White
+    Write-Host ("  EXAM " + $why.ToUpper()) -ForegroundColor White
+    Write-Host ("=" * 70) -ForegroundColor White
     Write-Host ""
     Write-Host "  Your answers are sealed in the file:" -ForegroundColor White
-    Write-Host ("     " + (Split-Path $final -Leaf)) -ForegroundColor Cyan
+    Write-Host ("     " + (Split-Path $final -Leaf)) -ForegroundColor White
     Write-Host "  in the folder:" -ForegroundColor White
-    Write-Host ("     " + $ScriptDir) -ForegroundColor Cyan
+    Write-Host ("     " + $ScriptDir) -ForegroundColor White
     Write-Host ""
     Write-Host "  Hand that file to your faculty. It cannot be opened or changed." -ForegroundColor Gray
     Write-Host "  This exam room has been removed from this PC." -ForegroundColor Gray
@@ -416,9 +489,9 @@ function Destroy-Room([string]$sealedPath, [string]$why) {
 
 # Faculty action on the student's PC: seal what the student has now and remove the room.
 function Invoke-FacultyCollect($State, [bool]$terminated) {
-    if (-not $SubmissionKey) { Write-Host "  This exam room is from an older version and cannot seal submissions." -ForegroundColor Yellow; Read-Host "  Press Enter" | Out-Null; return }
+    if (-not $SubmissionKey) { Out-Style "  This exam room is from an older version and cannot seal submissions." 'Warning'; Read-Host "  Press Enter" | Out-Null; return }
     Write-Host ""
-    Write-Host "  This seals the student's answers NOW and REMOVES this exam room from the PC." -ForegroundColor Yellow
+    Out-Style "  This seals the student's answers NOW and REMOVES this exam room from the PC." 'Warning'
     $c = ([string](Read-Host "  Type REMOVE to continue, or press Enter to cancel")).Trim()
     if ($c -cne "REMOVE") { return }
     $when = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
@@ -430,7 +503,7 @@ function Faculty-Menu($State) {
     Banner "Faculty"
     $pw = Read-Password "Faculty password"
     if ((Get-StringSha256 $pw) -ne $FacultyHash) {
-        Write-Host ("Access denied - wrong password (" + $pw.Length + " characters typed). Check Caps Lock.") -ForegroundColor Red
+        Out-Style ("Access denied - wrong password (" + $pw.Length + " characters typed). Check Caps Lock.") 'Danger'
         Read-Host "Press Enter" | Out-Null; return
     }
     Write-Host ""
@@ -465,7 +538,7 @@ function Read-CodeLines {
     Write-Host "  Type your answer, pressing Enter after each line. A line with only a dot ( . ) finishes." -ForegroundColor DarkGray
     $out = New-Object System.Collections.Generic.List[string]
     while ($true) {
-        Write-Host -NoNewline ("{0,4}+ " -f ($out.Count + 1)) -ForegroundColor DarkCyan
+        Write-Host -NoNewline ("{0,4}+ " -f ($out.Count + 1)) -ForegroundColor Gray
         $ln = Read-Host
         if ($null -eq $ln -or $ln.Trim() -eq ".") { break }
         $out.Add($ln.TrimEnd())
@@ -493,7 +566,7 @@ function Edit-AnswerByLines($q) {
         Write-Host "  r N    replace line N                   d N    delete line N   (d N-M = lines N to M)" -ForegroundColor Gray
         Write-Host "  u      undo last change                 c      clear everything, write from scratch" -ForegroundColor Gray
         Write-Host "  q      show the question again          b      back to the menu (answer is already saved)" -ForegroundColor Gray
-        if ($msg) { Write-Host ("  " + $msg) -ForegroundColor Yellow; $msg = "" }
+        if ($msg) { Write-Host ("  " + $msg) -ForegroundColor White; $msg = "" }
         $cmd = ([string](Read-Host "Command")).Trim()
         if ($cmd -notmatch '^(?<c>[a-zA-Z])\s*(?<n>\d+)?\s*(-\s*(?<m>\d+))?$') {
             if ($cmd) { $msg = "Unknown command: " + $cmd }
@@ -514,7 +587,7 @@ function Edit-AnswerByLines($q) {
             'r' {
                 if ($n -lt 1 -or $n -gt $lines.Count) { $msg = "Use  r N  with N from 1 to " + $lines.Count; break }
                 Write-Host ("  old {0,4}| " -f $n) -NoNewline -ForegroundColor DarkGray; Write-Host $lines[$n - 1] -ForegroundColor DarkGray
-                Write-Host ("  new {0,4}| " -f $n) -NoNewline -ForegroundColor DarkCyan
+                Write-Host ("  new {0,4}| " -f $n) -NoNewline -ForegroundColor Gray
                 $ln = Read-Host
                 if ($null -ne $ln) { $lines[$n - 1] = $ln.TrimEnd(); $changed = $true }
             }
@@ -573,40 +646,35 @@ function Edit-AnswerFullScreen($q) {
             if ($cx -ge $left + $tw) { $left = $cx - $tw + 1 }
             [Console]::CursorVisible = $false
 
+            # top bar: question label (accent), title, then type / marks / file in a softer tone
             [Console]::SetCursorPosition(0, 0)
-            [Console]::BackgroundColor = 'DarkBlue'; [Console]::ForegroundColor = 'White'
-            [Console]::Write((Fit-Text ("  " + $q.Label + "   " + $q.Title + "      " + $LangInfo[$q.Type].Name + "  |  " + $q.Marks + " marks  |  " + $q.File) ($W - 1)))
-            [Console]::ResetColor()
+            Write-ConRow @(("  " + $Stripe + " "), "Accent", ($q.Label + "   "), "Accent!", ($q.Title + "      "), "Text!",
+                           ($LangInfo[$q.Type].Name + "  " + $Bullet + "  " + $q.Marks + " marks  " + $Bullet + "  " + $q.File), "Muted") 'Panel' ($W - 1)
 
             for ($r = 0; $r -lt $rows; $r++) {
                 $i = $top + $r
                 [Console]::SetCursorPosition(0, $r + 1)
                 if ($i -lt $L.Count) {
-                    if ($i -eq $cy) { [Console]::ForegroundColor = 'Cyan' } else { [Console]::ForegroundColor = 'DarkGray' }
-                    [Console]::Write(("{0,4}| " -f ($i + 1)))
-                    [Console]::ResetColor()
+                    if ($i -eq $cy) { Write-Con ("{0,4}  " -f ($i + 1)) 'Accent' } else { Write-Con ("{0,4}  " -f ($i + 1)) 'Dim' }
                     $t = $L[$i]
                     if ($left -lt $t.Length) { $t = $t.Substring($left) } else { $t = "" }
-                    [Console]::Write((Fit-Text $t $tw))
+                    Write-Con (Fit-Text $t $tw) 'Text'
                 } else {
-                    [Console]::ForegroundColor = 'DarkGray'; [Console]::Write("    ~ "); [Console]::ResetColor()
+                    Write-Con "    ~ " 'Rule'
                     [Console]::Write((" " * $tw))
                 }
             }
 
-            if ($dirty) { $saveInfo = "modified (autosaving...)" } else { $saveInfo = "saved" }
-            $st = (" Ln " + ($cy + 1) + ", Col " + ($cx + 1) + "   |   " + $L.Count + " lines   |   " + $saveInfo)
-            if ($msg) { $st += "   |   " + $msg; $msg = "" }
+            # status bar: position, size, save state (mint when saved, amber while unsaved) and messages
+            if ($dirty) { $saveInfo = "modified - autosaving"; $saveTone = "Warning" } else { $saveInfo = "saved"; $saveTone = "Success" }
+            $sp = @(("  Ln " + ($cy + 1) + ", Col " + ($cx + 1) + "  " + $Bullet + "  " + $L.Count + $(if ($L.Count -eq 1) { " line  " } else { " lines  " }) + $Bullet + "  "), "Muted", $saveInfo, $saveTone)
+            if ($msg) { $sp += @(("  " + $Bullet + "  " + $msg), "Text"); $msg = "" }
             [Console]::SetCursorPosition(0, $H - 2)
-            [Console]::BackgroundColor = 'DarkGray'; [Console]::ForegroundColor = 'White'
-            [Console]::Write((Fit-Text $st ($W - 1)))
-            [Console]::ResetColor()
+            Write-ConRow $sp 'Panel' ($W - 1)
             [Console]::SetCursorPosition(0, $H - 1)
-            [Console]::ForegroundColor = 'Gray'
-            $help = " Arrows/Home/End/PgUp/PgDn move   Tab indent   Ctrl+Z undo   Ctrl+K delete line   Ctrl+S save   F1 question   Esc back to menu"
-            if ($q.Image) { $help = " F2 PICTURE   F1 question   Arrows/Home/End/PgUp/PgDn move   Tab indent   Ctrl+Z undo   Ctrl+K delete line   Ctrl+S save   Esc menu" }
-            [Console]::Write((Fit-Text $help ($W - 1)))
-            [Console]::ResetColor()
+            if ($q.Image) { $hp = @("  F2", "Accent!", " picture   ", "Dim", "F1", "Accent!", " question   ", "Dim") } else { $hp = @("  F1", "Accent!", " question   ", "Dim") }
+            $hp += @("Ctrl+S", "Muted!", " save   ", "Dim", "Ctrl+Z", "Muted!", " undo   ", "Dim", "Ctrl+K", "Muted!", " delete line   ", "Dim", "Tab", "Muted!", " indent   ", "Dim", "Esc", "Muted!", " back to the menu", "Dim")
+            Write-ConRow $hp '' ($W - 1)
 
             [Console]::SetCursorPosition([Math]::Min($W - 1, $gw + $cx - $left), $cy - $top + 1)
             [Console]::CursorVisible = $true
@@ -810,8 +878,8 @@ function Show-ExamImage($q) {
         [void]$w.ShowDialog()
     } catch {
         Write-Host ""
-        Write-Host ("  The picture could not be shown (" + $_.Exception.Message + ").") -ForegroundColor Yellow
-        Write-Host "  Please tell your faculty." -ForegroundColor Yellow
+        Out-Style ("  The picture could not be shown (" + $_.Exception.Message + ").") 'Warning'
+        Out-Style "  Please tell your faculty." 'Warning'
         Start-Sleep -Seconds 3
     } finally {
         Lock-ExamWindow
@@ -829,8 +897,8 @@ function Show-Question($q) {
     if ($q.Image) {
         Write-Host ""
         Write-Host "   " -NoNewline
-        Write-Host " I " -BackgroundColor DarkMagenta -ForegroundColor White -NoNewline
-        Write-Host "  This question has a PICTURE - press I to view it (F2 inside the editor)." -ForegroundColor Magenta
+        Out-Style " I " 'Accent' 'Chip' -Bold -NoNewline
+        Out-Style "  This question has a PICTURE - press I to view it (F2 inside the editor)." 'Accent'
     }
     Line
     Write-Host "You write your answer right here in this window, in a full-screen editor:" -ForegroundColor Gray
@@ -851,8 +919,8 @@ function Show-Question($q) {
         catch {
             if ($_.Exception.Message -eq "EXAM_VIOLATION") { throw }     # not an editor problem: lock the exam
             try { [Console]::TreatControlCAsInput = $false } catch { }
-            Write-Host ("The full-screen editor could not start here (" + $_.Exception.Message + ").") -ForegroundColor Yellow
-            Write-Host "Switching to the line-by-line editor..." -ForegroundColor Yellow
+            Out-Style ("The full-screen editor could not start here (" + $_.Exception.Message + ").") 'Warning'
+            Out-Style "Switching to the line-by-line editor..." 'Warning'
             Start-Sleep -Seconds 2
         }
     }
@@ -908,7 +976,7 @@ function Show-Text([string]$s, [string]$color) {
 function Compile-Run($q) {
     Banner ("Run " + $q.Id + "  -  " + $LangInfo[$q.Type].Name)
     if ($q.Type -eq "text") {
-        Write-Host "This is a theory (text) question - there is nothing to run." -ForegroundColor Yellow
+        Write-Host "This is a theory (text) question - there is nothing to run." -ForegroundColor White
         [void](Read-Exam "Press Enter to return"); return
     }
     $run = $null; $missing = ""; $failed = $false
@@ -916,9 +984,9 @@ function Compile-Run($q) {
         "java" {
             $javac = Find-Tool @("javac"); $java = Find-Tool @("java")
             if (-not $javac -or -not $java) { $missing = "a Java JDK (javac) - e.g. from https://adoptium.net"; break }
-            Write-Host ("Compiling " + $q.File + " ...") -ForegroundColor Cyan
+            Out-Style ("Compiling " + $q.File + " ...") 'Muted'
             $r = Invoke-Program $javac $q.File $AnsDir "" 60
-            Show-Text ($r.Out + $r.Err) "Yellow"
+            Show-Text ($r.Out + $r.Err) "White"
             if ($r.ExitCode -ne 0) { $failed = $true; break }
             $run = @{ Exe = $java; Args = ("-cp . " + $q.Class) }
         }
@@ -926,9 +994,9 @@ function Compile-Run($q) {
             if ($q.Type -eq "c") { $cc = Find-Tool @("gcc") } else { $cc = Find-Tool @("g++") }
             if (-not $cc) { $missing = "a C/C++ compiler (gcc / g++, e.g. MinGW-w64)"; break }
             $exeName = $q.Id + ".exe"
-            Write-Host ("Compiling " + $q.File + " ...") -ForegroundColor Cyan
+            Out-Style ("Compiling " + $q.File + " ...") 'Muted'
             $r = Invoke-Program $cc ($q.File + " -o " + $exeName) $AnsDir "" 60
-            Show-Text ($r.Out + $r.Err) "Yellow"
+            Show-Text ($r.Out + $r.Err) "White"
             if ($r.ExitCode -ne 0) { $failed = $true; break }
             $run = @{ Exe = (Join-Path $AnsDir $exeName); Args = "" }
         }
@@ -939,12 +1007,12 @@ function Compile-Run($q) {
         }
     }
     if ($missing) {
-        Write-Host ("To run this answer the PC needs " + $missing + ".") -ForegroundColor Yellow
-        Write-Host "You can still write and submit your answer without running it." -ForegroundColor Yellow
+        Out-Style ("To run this answer the PC needs " + $missing + ".") 'Warning'
+        Out-Style "You can still write and submit your answer without running it." 'Muted'
         [void](Read-Exam "Press Enter to return"); return
     }
     if ($failed) {
-        Write-Host "Compilation failed - fix the errors shown above and try again." -ForegroundColor Yellow
+        Out-Style "Compilation failed - fix the errors shown above and try again." 'Danger'
         [void](Read-Exam "Press Enter to return"); return
     }
     Write-Host ""
@@ -952,19 +1020,19 @@ function Compile-Run($q) {
     Write-Host "Finish with a line containing only a dot ( . ). If it needs no input, just type ." -ForegroundColor Gray
     $inp = @()
     while ($true) { $ln = Read-Exam "  input"; if ($ln.Trim() -eq ".") { break }; $inp += $ln }
-    Write-Host "--- program output ---" -ForegroundColor Cyan
+    Out-Style "--- program output ---" 'Muted'
     $r = Invoke-Program $run.Exe $run.Args $AnsDir (($inp -join "`n") + "`n") 10
     if ($r.StartFailed) { Start-Sleep -Milliseconds 1500; $r = Invoke-Program $run.Exe $run.Args $AnsDir (($inp -join "`n") + "`n") 10 }
     if ($r.StartFailed) {
-        Write-Host ("   Your program could not be started on this PC (" + $r.Err + ").") -ForegroundColor Yellow
-        Write-Host "   This is a Windows restriction, not a mistake in your answer. Your answer is saved and you can still submit it." -ForegroundColor Yellow
-        Write-Host "----------------------" -ForegroundColor Cyan
+        Out-Style ("   Your program could not be started on this PC (" + $r.Err + ").") 'Warning'
+        Out-Style "   This is a Windows restriction, not a mistake in your answer. Your answer is saved and you can still submit it." 'Warning'
+        Out-Style "----------------------" 'Muted'
         [void](Read-Exam "Press Enter to return"); return
     }
     Show-Text $r.Out ""
-    Show-Text $r.Err "Yellow"
-    if ($r.TimedOut) { Write-Host "   (stopped after 10 seconds - endless loop, or waiting for more input?)" -ForegroundColor Yellow }
-    Write-Host "----------------------" -ForegroundColor Cyan
+    Show-Text $r.Err "White"
+    if ($r.TimedOut) { Out-Style "   (stopped after 10 seconds - endless loop, or waiting for more input?)" 'Warning' }
+    Out-Style "----------------------" 'Muted'
     [void](Read-Exam "Press Enter to return")
 }
 
@@ -982,7 +1050,7 @@ function Review-Answers {
 
 function Submit-Answers($State) {
     Banner "Submit my answers for evaluation"
-    if (-not $State.Enroll) { Write-Host "Set your enrollment first (restart and enter it)." -ForegroundColor Yellow; [void](Read-Exam "Enter"); return }
+    if (-not $State.Enroll) { Out-Style "Set your enrollment first (restart and enter it)." 'Warning'; [void](Read-Exam "Enter"); return }
     if ($SubmissionKey) {
         # ---- FINAL submission: sealed, then this exam room removes itself ----
         Write-Host ""
@@ -991,13 +1059,13 @@ function Submit-Answers($State) {
             # (NOT "$state": PowerShell names ignore case, that would overwrite the student's $State)
             $ansInfo = "answered"
             if (-not $txt.Trim()) { $ansInfo = "EMPTY" } elseif ($txt.Trim() -eq ([string]$q.Starter).Trim()) { $ansInfo = "NOT CHANGED (still the starter code)" }
-            $col = "Green"; if ($ansInfo -ne "answered") { $col = "Yellow" }
+            $col = "White"; if ($ansInfo -ne "answered") { $col = "Gray" }
             Write-Host ("   {0,-7} {1}" -f $q.Label, $ansInfo) -ForegroundColor $col
         }
         Write-Host ""
         Write-Host "  This is your FINAL submission:" -ForegroundColor White
-        Write-Host "   - your answers are sealed and can no longer be changed," -ForegroundColor Yellow
-        Write-Host "   - this exam room is then REMOVED from this PC." -ForegroundColor Yellow
+        Write-Host "   - your answers are sealed and can no longer be changed," -ForegroundColor White
+        Write-Host "   - this exam room is then REMOVED from this PC." -ForegroundColor White
         Write-Host ""
         $c = (Read-Exam "Type SUBMIT to submit for the last time, or just press Enter to go back").Trim()
         if ($c -cne "SUBMIT") { return }
@@ -1013,7 +1081,7 @@ function Submit-Answers($State) {
     $State.SubmittedAt = $when
     Save-State $State
     Write-Host ""
-    Write-Host "Submitted." -ForegroundColor Green
+    Out-Style "Submitted." 'Success'
     Write-Host ("  Submission zip : " + $zip) -ForegroundColor Gray
     Write-Host "  Hand this zip to your faculty for evaluation. You may resubmit to update it." -ForegroundColor Gray
     [void](Read-Exam "Press Enter to return")
@@ -1050,25 +1118,29 @@ function Show-LockScreen($State) {
     $note = ""
     while ($true) {
         try { [Console]::ResetColor(); [Console]::CursorVisible = $true } catch { }
-        Banner "EXAM LOCKED" 'DarkRed'
+        Banner "EXAM LOCKED" 'Danger'
         Write-Host ""
-        Write-Bar "" 'Red'
-        Write-Bar "EXAM VIOLATION  -  YOUR EXAM HAS BEEN LOCKED" 'Red' 'White'
-        Write-Bar "" 'Red'
+        Write-Bar "EXAM VIOLATION  -  YOUR EXAM HAS BEEN LOCKED" 'Danger'
         Write-Host ""
-        Write-Host "   You left the exam before the final submission." -ForegroundColor Red
-        foreach ($d in $details) { Write-Host ("   " + $d) -ForegroundColor Yellow }
-        Write-Host ""
-        Write-Host "   You cannot continue on your own. Please call your faculty." -ForegroundColor Yellow
-        if (Test-Path -LiteralPath $zip) {
-            Write-Host "   Your answers so far are saved and packed for the faculty:" -ForegroundColor Gray
-            Write-Host ("   Room_Data\" + (Split-Path $zip -Leaf)) -ForegroundColor Gray
+        Out-Style "   You left the exam before the final submission." 'Danger'
+        foreach ($d in $details) {
+            $dm = [regex]::Match($d, '^([^:]+):\s*(.*)$')
+            if ($dm.Success) { Out-Style ("   {0,-13}" -f ($dm.Groups[1].Value + ":")) 'Dim' -NoNewline; Out-Style $dm.Groups[2].Value 'Text' }
+            else { Out-Style ("   " + $d) 'Muted' }
         }
         Write-Host ""
-        Write-Host "   FACULTY: type U and press Enter to unlock and resume the exam." -ForegroundColor Cyan
-        if ($SubmissionKey) { Write-Host "            type X to seal the answers now and REMOVE this exam room (collect)." -ForegroundColor Cyan }
-        Write-Host "   (Q closes this window - the exam stays locked.)" -ForegroundColor DarkGray
-        if ($note) { Write-Host ""; Write-Host ("   " + $note) -ForegroundColor Red; $note = "" }
+        Out-Style "   You cannot continue on your own. Please call your faculty." 'Text' -Bold
+        if (Test-Path -LiteralPath $zip) {
+            Out-Style "   Your answers so far are saved and packed for the faculty:" 'Muted'
+            Out-Style ("   Room_Data\" + (Split-Path $zip -Leaf)) 'Dim'
+        }
+        Write-Host ""
+        Line
+        Out-Style "   FACULTY ONLY" 'Dim'
+        Write-Key "U" "unlock and resume the exam" 'Text'
+        if ($SubmissionKey) { Write-Key "X" "seal the answers now and REMOVE this exam room (collect)" 'Text' }
+        Write-Key "Q" "close this window - the exam stays locked" 'Muted'
+        if ($note) { Write-Host ""; Out-Style ("   " + $note) 'Danger'; $note = "" }
         Write-Host ""
         $resp = ([string](Read-Host "   Choice")).Trim().ToUpper()
         if ($resp -eq "U") {
@@ -1080,7 +1152,7 @@ function Show-LockScreen($State) {
                 $State.Terminated = $false; $State.TerminatedAt = ""; Save-State $State
                 try { Add-Content -LiteralPath $FocusLog -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  faculty unlocked the exam") } catch { }
                 Write-Host ""
-                Write-Host "   Unlocked. The exam resumes with the student's saved answers." -ForegroundColor Green
+                Out-Style "   Unlocked. The exam resumes with the student's saved answers." 'Success'
                 Read-Host "   Press Enter to resume" | Out-Null
                 return $true
             }
@@ -1102,8 +1174,10 @@ function Run-StudentMenu($State) {
         Banner ("Student: " + $State.Name + "   (" + $State.Enroll + ")")
         Write-Host ""
         $done = @($Questions | Where-Object { Test-Answered $_ }).Count
-        Write-Host "   QUESTIONS" -ForegroundColor White -NoNewline
-        Write-Host ("      " + $Questions.Count + " questions  |  " + $TotalMarks + " marks  |  " + $done + " of " + $Questions.Count + " answered") -ForegroundColor DarkGray
+        Out-Style "   QUESTIONS" 'Text' -Bold -NoNewline
+        Out-Style ("      " + $Questions.Count + " questions  " + $Bullet + "  " + $TotalMarks + " marks  " + $Bullet + "  ") 'Muted' -NoNewline
+        $pc = 'Warning'; if ($done -eq $Questions.Count) { $pc = 'Success' }
+        Out-Style ([string]$done + " of " + $Questions.Count + " answered") $pc
         Line
         $tw = [Math]::Max(16, [Math]::Min(52, (Get-ScreenWidth) - 52))
         foreach ($q in $Questions) {
@@ -1111,24 +1185,26 @@ function Run-StudentMenu($State) {
             $pt = ""; if ($q.Image) { $pt = " [picture]" }
             if (($t + $pt).Length -gt $tw) { $t = $t.Substring(0, [Math]::Max(1, $tw - $pt.Length - 3)) + "..." }
             $t = $t + $pt
-            Write-Host ("   {0,3}  " -f $q.Num) -ForegroundColor Cyan -NoNewline
-            Write-Host ("{0,-8}{1}" -f $q.Label, $t.PadRight($tw)) -ForegroundColor White -NoNewline
-            Write-Host ("  {0,-8}{1,3} marks   " -f $LangInfo[$q.Type].Name, $q.Marks) -ForegroundColor DarkGray -NoNewline
-            if (Test-Answered $q) { Write-Host "answered" -ForegroundColor Green } else { Write-Host "not answered" -ForegroundColor DarkYellow }
+            Out-Style ("   {0,3}  " -f $q.Num) 'Accent' -Bold -NoNewline
+            Out-Style ("{0,-8}" -f $q.Label) 'Text' -Bold -NoNewline
+            Out-Style $t.PadRight($tw) 'Text' -NoNewline
+            Out-Style ("  {0,-8}{1,3} marks   " -f $LangInfo[$q.Type].Name, $q.Marks) 'Dim' -NoNewline
+            if (Test-Answered $q) { Out-Style ([string][char]0x25CF + " answered") 'Success' }
+            else { Out-Style ([string][char]0x25CB + " not answered") 'Warning' }
         }
         Line
-        if ($State.Submitted -and -not $SubmissionKey) { Write-Host ("   (submitted at " + $State.SubmittedAt + " - you may resubmit to update)") -ForegroundColor DarkGray }
+        if ($State.Submitted -and -not $SubmissionKey) { Out-Style ("   (submitted at " + $State.SubmittedAt + " - you may resubmit to update)") 'Dim' }
         Write-Host ""
-        Write-Host "   Type a question NUMBER to read it and write your answer, or:" -ForegroundColor White
+        Out-Style "   Type a question NUMBER to read it and write your answer, or:" 'Text'
         Write-Host ""
         Write-Key "R" "Run / test one of my answers (optional; needs the compiler installed)"
         Write-Key "V" "View all my answers"
-        if ($SubmissionKey) { Write-Key "S" "FINAL submit (your answers are sealed and this room is removed)" 'White' }
-        else { Write-Key "S" "Submit my answers for evaluation" 'White' }
+        if ($SubmissionKey) { Write-Key "S" "FINAL submit (your answers are sealed and this room is removed)" 'Text' }
+        else { Write-Key "S" "Submit my answers for evaluation" 'Text' }
         Write-Key "F" "Faculty"
-        Write-Key "Q" "Quit (LOCKS the exam - only the faculty can reopen it)" 'DarkYellow'
+        Write-Key "Q" "Quit (LOCKS the exam - only the faculty can reopen it)" 'Warning'
         Write-Host ""
-        $c = (Read-Exam "Choose").Trim().ToUpper()
+        $c = (Read-Exam "   Choose").Trim().ToUpper()
         if ($c -match '^\d+$') {
             $i = [int]$c
             if ($i -ge 1 -and $i -le $Questions.Count) { Show-Question $Questions[$i - 1] }
@@ -1146,8 +1222,8 @@ function Run-StudentMenu($State) {
             "Q" {
                 # quitting before the final submission = leaving the exam -> it is locked
                 Write-Host ""
-                Write-Host "  Quitting now LOCKS your exam - it counts as leaving the exam." -ForegroundColor Yellow
-                Write-Host "  Only the faculty can unlock it. To hand in your answers use S (Final submit) instead." -ForegroundColor Yellow
+                Out-Style "  Quitting now LOCKS your exam - it counts as leaving the exam." 'Warning'
+                Out-Style "  Only the faculty can unlock it. To hand in your answers use S (Final submit) instead." 'Warning'
                 $qc = (Read-Exam "Type QUIT to quit and lock the exam, or just press Enter to go back").Trim()
                 if ($qc -ceq "QUIT") {
                     Write-ExamViolation "the student quit the exam (Q) before the final submission" "[quit the exam with Q]"
@@ -1164,7 +1240,7 @@ Ensure-Room
 $State = Load-State
 
 if ($Faculty) {
-    Write-Host "Evaluation is done in the faculty app: Exam Room Builder -> 'Evaluate submissions'." -ForegroundColor Yellow
+    Out-Style "Evaluation is done in the faculty app: Exam Room Builder -> 'Evaluate submissions'." 'Muted'
     return
 }
 
@@ -1200,13 +1276,13 @@ try {
                 Write-Host ""
                 Write-Host ("  This exam has " + $Questions.Count + " question(s), " + $TotalMarks + " marks in total.") -ForegroundColor White
                 Write-Host ""
-                Write-Bar "EXAM MODE IS ON" 'DarkYellow' 'White'
+                Write-Bar "EXAM MODE IS ON" 'Warning'
                 Write-Host ""
-                Write-Host "  This window is maximized and kept on top." -ForegroundColor Yellow
-                Write-Host "  WARNING: if you leave this window (Alt+Tab / open another tab or app)," -ForegroundColor Red
-                Write-Host "  your exam is LOCKED immediately, recorded as a VIOLATION, and reported" -ForegroundColor Red
-                Write-Host "  to your faculty. You write your answers INSIDE this window - never leave it." -ForegroundColor Red
-                Write-Host "  Closing this window or quitting before the FINAL submit also LOCKS the exam." -ForegroundColor Red
+                Out-Style "  This window is maximized and kept on top." 'Muted'
+                Out-Style "  WARNING: if you leave this window (Alt+Tab / open another tab or app)," 'Warning'
+                Out-Style "  your exam is LOCKED immediately, recorded as a VIOLATION, and reported" 'Text'
+                Out-Style "  to your faculty. You write your answers INSIDE this window - never leave it." 'Text'
+                Out-Style "  Closing this window or quitting before the FINAL submit also LOCKS the exam." 'Text'
                 Write-Host ""
                 [void](Read-Exam "  Press Enter to begin")
             }
@@ -1221,8 +1297,8 @@ try {
                 # an unexpected error must never close the exam: report it and go back to the menu
                 try { [Console]::ResetColor(); [Console]::CursorVisible = $true } catch { }
                 Write-Host ""
-                Write-Host ("  Something went wrong: " + $_.Exception.Message) -ForegroundColor Yellow
-                Write-Host "  Your answers are saved. You can continue the exam." -ForegroundColor Yellow
+                Out-Style ("  Something went wrong: " + $_.Exception.Message) 'Warning'
+                Out-Style "  Your answers are saved. You can continue the exam." 'Success'
                 try { Add-Content -LiteralPath (Join-Path $Room "room_errors.log") -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  " + $_.Exception.Message) } catch { }
                 Read-Host "  Press Enter to return to the menu" | Out-Null
                 $intro = $false
@@ -1236,4 +1312,4 @@ try {
     Stop-FocusWatch
     try { [Console]::TreatControlCAsInput = $oldCtrlC } catch { }
 }
-Write-Host "Goodbye." -ForegroundColor Cyan
+Write-Host "Goodbye." -ForegroundColor White
