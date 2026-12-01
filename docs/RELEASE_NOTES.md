@@ -1,6 +1,13 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
+## What's new in v0.1.1
+
+- Choosing the submissions folder in **Evaluate** works again: the Windows folder picker (with address bar,
+  Quick access and Downloads) now opens in front of the window. The same picker is used for **Question paper**
+  and **Generate exam room**.
+- A submissions folder (or one sealed `.examsub` file) can be dragged onto the Evaluate window.
+
 ## Downloads
 
 | File | What it is |
@@ -8,7 +15,7 @@ lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to inst
 | `Exam.Room.Builder.exe` | The whole app in one file. Double-click to start. |
 | `ExamRoom_Software.zip` | The same app as plain scripts. Extract it and double-click `Exam Room Builder.bat` (use this if Windows blocks the `.exe`). |
 
-**This first release is not code-signed yet.** Windows SmartScreen or Smart App Control may warn about or
+**This release is not code-signed yet.** Windows SmartScreen or Smart App Control may warn about or
 block the `.exe` until signed releases are available; the `.zip` works in the meantime. If you downloaded
 the zip: right-click it > Properties > tick **Unblock** > OK, then extract it.
 
