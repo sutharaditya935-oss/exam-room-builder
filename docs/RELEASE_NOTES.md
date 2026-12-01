@@ -1,7 +1,15 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.1
+## What's new in v0.1.2
+
+- **Run code in Evaluate:** the faculty can compile and run a student's answer right next to its code, like F5
+  in the exam room: live output, type the program's input, Stop, compile errors marked on their lines, Python /
+  Java crashes marked on the line they happened. It runs a copy - the sealed answer is never changed.
+- **Calendar** next to the question paper date (writes dd-mm-yyyy) and **clock** next to the time (start, end or
+  a duration such as 1 h 30 - writes "10:30 AM to 12:00 PM").
+
+## v0.1.1
 
 - Choosing the submissions folder in **Evaluate** works again: the Windows folder picker (with address bar,
   Quick access and Downloads) now opens in front of the window. The same picker is used for **Question paper**

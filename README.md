@@ -12,7 +12,8 @@ locked-down exam room on lab PCs, and evaluate the sealed submissions** - withou
   answer types: theory, Java, C, C++, Python; ready starter code and hidden test cases for code questions;
   optional **picture** per question (PNG/JPG).
 - **Question paper** - faculty version (Marks / CO / BL columns, CO and Bloom distribution tables, all totals
-  calculated) and student version, as Word `.docx` and PDF (PDF through Microsoft Word); pictures are printed.
+  calculated) and student version, as Word `.docx` and PDF (PDF through Microsoft Word); pictures are printed;
+  calendar and clock for the date and time.
 - **Exam room for students** - full-screen answer editor inside the exam window; **F5 compiles and runs the
   code next to it** (errors marked on their lines, output and input in a side pane); pictures open full screen
   inside the exam; leaving the window (Alt+Tab, another app), closing it or quitting **locks the exam** until
@@ -20,7 +21,8 @@ locked-down exam room on lab PCs, and evaluate the sealed submissions** - withou
 - **Sealed submissions** - the final submission is encrypted (AES-256 + RSA-3072, tamper-evident); the student
   gets a **receipt code** (SHA-256 fingerprint of the sealed file); afterwards the exam room **removes itself**
   from the student's PC. Only the faculty app (with the faculty password) can open the file.
-- **Evaluation** - runs the hidden test cases, suggests marks, flags tampered / duplicate / locked submissions,
+- **Evaluation** - **Run code** runs any answer next to its code (live output, typed input, errors marked on their
+  lines); runs the hidden test cases, suggests marks, flags tampered / duplicate / locked submissions,
   shows each file's receipt code, and keeps **one class marks sheet** (CSV for Excel).
 
 ## Requirements

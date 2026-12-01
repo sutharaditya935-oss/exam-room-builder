@@ -52,7 +52,9 @@ Works on Windows 10/11 as it is - nothing to install.
 1b. GENERATE THE QUESTION PAPER (GMIU format)
 -------------------------------------------------------------------------------
   Fill in the "Question paper" tab (university, institute, examination,
-  subject name, date, semester, time, set, instructions, Bloom % weightage,
+  subject name, date (type it as dd-mm-yyyy or pick it from the calendar
+  button next to it), semester, time (type it, or use the clock button: start,
+  end or a duration such as 1 h 30), set, instructions, Bloom % weightage,
   number of COs). Give every question its CO and Bloom level (BL).
   Click "Question paper" and choose a folder. It writes:
     <code> <subject> Question Paper Faculty Set A.docx / .pdf
@@ -139,6 +141,15 @@ Works on Windows 10/11 as it is - nothing to install.
     - "Run tests for ALL students" compiles/runs every code answer against your
       hidden test cases and SUGGESTS marks (marks x tests passed). You can
       change any mark. Theory answers are marked by hand.
+    - "Run code" (F5) runs the selected answer YOURSELF, next to its code: the
+      output pane opens on the right, you type the program's input at the
+      bottom (Enter sends it, "End input" = Ctrl+Z) and see exactly what the
+      student's program does. Compile errors are marked on their lines (red !
+      next to the line number), the message of the line is shown under the
+      code, Ctrl+E goes to the next error; a Python or Java crash marks the
+      line it happened on. Stop (Ctrl+C) ends the program, F4 hides the pane.
+      It runs a COPY - the student's sealed answer is never changed. A program
+      is stopped automatically after 2 minutes.
     - A test that Windows refuses to run (e.g. Smart App Control blocking a
       compiled C/C++ answer) is shown as "could not run" - it never counts as
       a fail; mark that answer by hand or run the tests again.

@@ -738,12 +738,66 @@ $UiStyles
                 <TextBox x:Name="txtSubjectName"/>
                 <Grid>
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="70"/><ColumnDefinition Width="8"/><ColumnDefinition Width="50"/></Grid.ColumnDefinitions>
-                  <StackPanel Grid.Column="0"><TextBlock Style="{StaticResource Lbl}" Text="Date"/><TextBox x:Name="txtDate"/></StackPanel>
+                  <StackPanel Grid.Column="0"><TextBlock Style="{StaticResource Lbl}" Text="Date  (dd-mm-yyyy)"/>
+                    <Grid>
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <TextBox x:Name="txtDate"/>
+                      <Button x:Name="btnDate" Grid.Column="1" Margin="6,0,0,0" Padding="10,0" VerticalAlignment="Stretch" ToolTip="Pick the date from a calendar">
+                        <TextBlock Text="&#xE787;" FontFamily="Segoe MDL2 Assets" FontWeight="Normal" FontSize="15"/>
+                      </Button>
+                      <Popup x:Name="popDate" PlacementTarget="{Binding ElementName=txtDate}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                        <Border Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="6" Margin="0,4,8,8">
+                          <Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.18"/></Border.Effect>
+                          <StackPanel>
+                            <Calendar x:Name="calDate" FirstDayOfWeek="Monday" IsTodayHighlighted="True"/>
+                            <Button x:Name="btnDateToday" Content="Today" HorizontalAlignment="Center" Margin="0,4,0,2" Padding="14,4"/>
+                          </StackPanel>
+                        </Border>
+                      </Popup>
+                    </Grid>
+                  </StackPanel>
                   <StackPanel Grid.Column="2"><TextBlock Style="{StaticResource Lbl}" Text="Semester"/><TextBox x:Name="txtSemester"/></StackPanel>
                   <StackPanel Grid.Column="4"><TextBlock Style="{StaticResource Lbl}" Text="Set"/><TextBox x:Name="txtSet"/></StackPanel>
                 </Grid>
                 <TextBlock Style="{StaticResource Lbl}" Text="Time  (e.g. 10:30 AM to 1:00 PM)"/>
-                <TextBox x:Name="txtTime"/>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBox x:Name="txtTime"/>
+                  <Button x:Name="btnTime" Grid.Column="1" Margin="6,0,0,0" Padding="10,0" VerticalAlignment="Stretch" ToolTip="Pick the start and end time">
+                    <TextBlock Text="&#xE823;" FontFamily="Segoe MDL2 Assets" FontWeight="Normal" FontSize="15"/>
+                  </Button>
+                  <Popup x:Name="popTime" PlacementTarget="{Binding ElementName=txtTime}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                    <Border Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="14,10,14,12" Margin="0,4,8,8">
+                      <Border.Effect><DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.18"/></Border.Effect>
+                      <StackPanel Width="250">
+                        <TextBlock Text="Start" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,0,4"/>
+                        <StackPanel Orientation="Horizontal">
+                          <ComboBox x:Name="tmFromH" Width="62"/><TextBlock Text=":" FontWeight="Bold" VerticalAlignment="Center" Margin="5,0"/>
+                          <ComboBox x:Name="tmFromM" Width="62"/><ComboBox x:Name="tmFromAP" Width="70" Margin="8,0,0,0"/>
+                        </StackPanel>
+                        <TextBlock Text="Duration" FontWeight="SemiBold" Foreground="#334155" Margin="0,10,0,4"/>
+                        <WrapPanel>
+                          <Button x:Name="tmD60" Content="1 h" Padding="9,3" Margin="0,0,6,0" FontSize="12"/>
+                          <Button x:Name="tmD90" Content="1 h 30" Padding="9,3" Margin="0,0,6,0" FontSize="12"/>
+                          <Button x:Name="tmD120" Content="2 h" Padding="9,3" Margin="0,0,6,0" FontSize="12"/>
+                          <Button x:Name="tmD180" Content="3 h" Padding="9,3" Margin="0" FontSize="12"/>
+                        </WrapPanel>
+                        <TextBlock Text="End" FontWeight="SemiBold" Foreground="#334155" Margin="0,10,0,4"/>
+                        <StackPanel Orientation="Horizontal">
+                          <ComboBox x:Name="tmToH" Width="62"/><TextBlock Text=":" FontWeight="Bold" VerticalAlignment="Center" Margin="5,0"/>
+                          <ComboBox x:Name="tmToM" Width="62"/><ComboBox x:Name="tmToAP" Width="70" Margin="8,0,0,0"/>
+                        </StackPanel>
+                        <Border Background="#F1F5F9" CornerRadius="6" Padding="8,6" Margin="0,12,0,0">
+                          <TextBlock x:Name="tmPreview" TextWrapping="Wrap" Foreground="#0F172A" FontWeight="SemiBold"/>
+                        </Border>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                          <Button x:Name="tmCancel" Content="Cancel" Padding="12,4"/>
+                          <Button x:Name="tmOk" Style="{StaticResource Primary}" Content="Set time" Padding="12,4" Margin="0"/>
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                  </Popup>
+                </Grid>
                 <TextBlock Style="{StaticResource Lbl}" Text="Instructions  (one per line)"/>
                 <TextBox x:Name="txtInstructions" AcceptsReturn="True" TextWrapping="Wrap" Height="64" VerticalScrollBarVisibility="Auto"/>
                 <TextBlock Style="{StaticResource Lbl}" Text="Bloom % weightage as per syllabus  (R  U  A  N  E  C)"/>
@@ -874,8 +928,9 @@ $UiStyles
 
 $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 foreach ($n in @("btnNew","btnOpen","btnSave","btnSaveAs","btnEvaluate","btnGenerate","btnPaper","txtStatus","txtTitle","txtSubject","cmbExits",
-                 "txtInstitution","pwd1","pwd2","lblPwd","txtUniversity","txtInstitute","txtExamName","txtSubjectName","txtDate",
-                 "txtSemester","txtSet","txtTime","txtInstructions","wb0","wb1","wb2","wb3","wb4","wb5","cmbCOCount",
+                 "txtInstitution","pwd1","pwd2","lblPwd","txtUniversity","txtInstitute","txtExamName","txtSubjectName","txtDate","btnDate","popDate","calDate","btnDateToday",
+                 "txtSemester","txtSet","txtTime","btnTime","popTime","tmFromH","tmFromM","tmFromAP","tmToH","tmToM","tmToAP",
+                 "tmD60","tmD90","tmD120","tmD180","tmPreview","tmCancel","tmOk","txtInstructions","wb0","wb1","wb2","wb3","wb4","wb5","cmbCOCount",
                  "tabRoom","tabPaper","btnAddMain","btnAddSub","btnRemoveQ","btnUpQ","btnDownQ","lblTotal",
                  "lstQuestions","grpQuestion","txtQTitle","chkNewMain","cmbType","txtMarks","cmbCO","cmbBloom","txtQText",
                  "btnDefaultStarter","lblStarter","txtStarter","lblTests","dgTests",
@@ -2071,9 +2126,9 @@ $UiStyles
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="18,7"><TextBlock x:Name="evStatus" Foreground="#475569" Text="Choose the folder that contains the students' *_submission.zip files."/></Border>
+    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="18,7"><TextBlock x:Name="evStatus" Foreground="#475569" Text="Choose the folder with the students' sealed .examsub files (or drag it onto this window)."/></Border>
     <Grid Margin="16">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="610"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition x:Name="evLeftCol" Width="610"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <GroupBox Header="Students" Grid.Column="0">
         <DataGrid x:Name="evStudents" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column"
                   GridLinesVisibility="Horizontal" CanUserAddRows="False">
@@ -2100,9 +2155,59 @@ $UiStyles
               <ListBox x:Name="evParts" Height="124"/>
             </Border>
           </DockPanel>
-          <TextBlock x:Name="evAnswerLbl" Grid.Row="2" FontWeight="SemiBold" Foreground="#334155" Text="Answer" Margin="0,2,0,4"/>
-          <TextBox x:Name="evAnswer" Grid.Row="3" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Background="#F8FAFC"
-                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
+          <DockPanel Grid.Row="2" Margin="0,2,0,4" LastChildFill="False">
+            <TextBlock x:Name="evAnswerLbl" FontWeight="SemiBold" Foreground="#334155" Text="Answer" VerticalAlignment="Center"/>
+            <Button x:Name="evRunCode" DockPanel.Dock="Right" Style="{StaticResource Violet}" Tag="&#xE756;" Content="Run code  (F5)" Margin="0" Padding="12,4"
+                    ToolTip="Compile and run this answer next to the code - type the program's input yourself"/>
+          </DockPanel>
+          <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" MinWidth="200"/><ColumnDefinition x:Name="evRunGap" Width="0"/><ColumnDefinition x:Name="evRunCol" Width="0"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Border Grid.Column="0" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Background="#F8FAFC" ClipToBounds="True">
+              <DockPanel>
+                <Border DockPanel.Dock="Left" Background="#EEF2F7" BorderBrush="#E2E8F0" BorderThickness="0,0,1,0">
+                  <ScrollViewer x:Name="evGutterScroll" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <TextBlock x:Name="evGutter" FontFamily="Consolas" FontSize="13" Padding="8,3,6,40" Foreground="#94A3B8" TextAlignment="Right"/>
+                  </ScrollViewer>
+                </Border>
+                <TextBox x:Name="evAnswer" Style="{x:Null}" BorderThickness="0" Padding="4,2,2,2" IsReadOnly="True" IsReadOnlyCaretVisible="True"
+                         FontFamily="Consolas" FontSize="13" Background="#F8FAFC" Foreground="#0F172A"
+                         HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
+              </DockPanel>
+            </Border>
+            <Border x:Name="evErrBar" Grid.Row="1" Grid.Column="0" Background="#FEF2F2" BorderBrush="#FECACA" BorderThickness="1" CornerRadius="6" Padding="10,5" Margin="0,6,0,0" Visibility="Collapsed">
+              <DockPanel>
+                <Button x:Name="evNextErr" DockPanel.Dock="Right" Content="Next error  (Ctrl+E)" Margin="8,0,0,0" Padding="10,2" FontSize="12"/>
+                <TextBlock x:Name="evErrText" Foreground="#B91C1C" TextWrapping="Wrap" VerticalAlignment="Center" FontFamily="Consolas" FontSize="12"/>
+              </DockPanel>
+            </Border>
+            <GridSplitter Grid.Column="1" Grid.RowSpan="2" Width="10" HorizontalAlignment="Stretch" Background="Transparent" ResizeBehavior="PreviousAndNext" Cursor="SizeWE"/>
+            <Border x:Name="evRunPane" Grid.Column="2" Grid.RowSpan="2" Background="#0B1220" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="6" Visibility="Collapsed">
+              <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="12,7,8,6" LastChildFill="False">
+                  <TextBlock Text="OUTPUT" Foreground="#7AA2F7" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
+                  <Border x:Name="evRunChip" Background="#1E293B" CornerRadius="9" Padding="9,1" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="evRunState" Text="ready" Foreground="#9AA4B5" FontSize="11.5"/>
+                  </Border>
+                  <Button x:Name="evRunHide" DockPanel.Dock="Right" Content="Hide" Margin="6,0,0,0" Padding="9,2" FontSize="12" Background="#1E293B" BorderBrush="#334155" Foreground="#CBD5E1" ToolTip="Hide the output pane (F4)"/>
+                  <Button x:Name="evRunStop" DockPanel.Dock="Right" Content="Stop  (Ctrl+C)" Margin="6,0,0,0" Padding="9,2" FontSize="12" Background="#3A1D27" BorderBrush="#7F1D1D" Foreground="#FCA5A5" IsEnabled="False"/>
+                  <Button x:Name="evRunAgain" DockPanel.Dock="Right" Content="Run again" Padding="9,2" Margin="0" FontSize="12" Background="#1E293B" BorderBrush="#334155" Foreground="#CBD5E1"/>
+                </DockPanel>
+                <Border DockPanel.Dock="Bottom" Background="#111A2E" BorderBrush="#1E293B" BorderThickness="0,1,0,0" Padding="10,6" CornerRadius="0,0,6,6">
+                  <DockPanel>
+                    <TextBlock Text="input &#x203A;" Foreground="#7DD3A8" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <Button x:Name="evRunEof" DockPanel.Dock="Right" Content="End input" Margin="8,0,0,0" Padding="8,1" FontSize="11.5" Background="#1E293B" BorderBrush="#334155" Foreground="#9AA4B5" ToolTip="Tell the program there is no more input (Ctrl+Z)"/>
+                    <TextBox x:Name="evRunInput" Style="{x:Null}" Background="Transparent" BorderThickness="0" Foreground="#E6E9EF" CaretBrush="#E6E9EF"
+                             FontFamily="Consolas" FontSize="13" VerticalContentAlignment="Center" IsEnabled="False"/>
+                  </DockPanel>
+                </Border>
+                <RichTextBox x:Name="evRunOut" Style="{x:Null}" IsReadOnly="True" IsReadOnlyCaretVisible="False" Background="Transparent" BorderThickness="0"
+                             Foreground="#E6E9EF" FontFamily="Consolas" FontSize="13" Padding="8,2,8,6" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+              </DockPanel>
+            </Border>
+          </Grid>
           <TextBlock Grid.Row="4" FontWeight="SemiBold" Foreground="#334155" Text="Test results" Margin="0,10,0,4"/>
           <TextBox x:Name="evTests" Grid.Row="5" IsReadOnly="True" FontFamily="Consolas" FontSize="12" Background="#F8FAFC"
                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
@@ -2187,6 +2292,10 @@ function Show-EvPart {
         $tn = $TypeNames[[Math]::Max(0, [Array]::IndexOf($TypeCodes, $p.Type))]
         $evAnswerLbl.Text = ("Answer  -  " + $p.Label + "  (" + $tn + ")")
         $evAnswer.Text = $p.Code
+        if ($script:EvRun) {
+            Reset-EvRun; Update-EvGutter
+            $evRunCode.IsEnabled = ($p.Type -ne "text" -and $p.Path -and -not $script:EvList[$si].Problem)
+        }
         $t = @()
         if ($p.Integrity) { $t += $p.Integrity; $t += "" }
         if ($p.TestNote) { $t += $p.TestNote } elseif ($p.Type -ne "text") { $t += "Tests not run yet - click 'Run tests for this student'." } else { $t += "Theory answer - mark by hand." }
@@ -2210,6 +2319,298 @@ function Get-EvKey {
     $script:EvRsa = $rsa
     return $rsa
 }
+# ---------------- Evaluate: run one answer next to its code (like F5 in the exam room) ----------------
+# A small background reader streams the program's output (also prompts without a newline) into the
+# output pane; what the evaluator types in the input line goes to the program. The student's file is
+# never changed: it is compiled and run from a copy.
+$EvRunLimitSec = 120
+function Initialize-EvRunner {
+    if ('ExamRun.Runner' -as [type]) { return $true }
+    try {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Diagnostics; using System.IO; using System.Text; using System.Threading;
+namespace ExamRun {
+    public class Runner {
+        private Process p; private readonly StringBuilder buf = new StringBuilder(); private readonly object lk = new object();
+        public string Error = "";
+        public bool Start(string exe, string args, string dir) {
+            ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+            psi.WorkingDirectory = dir; psi.UseShellExecute = false; psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            try { p = Process.Start(psi); } catch (Exception e) { Error = e.Message; return false; }
+            Pump(p.StandardOutput.BaseStream); Pump(p.StandardError.BaseStream);
+            return true;
+        }
+        private void Pump(Stream s) {
+            Thread t = new Thread(() => {
+                Decoder dec = Encoding.UTF8.GetDecoder(); byte[] b = new byte[4096]; char[] c = new char[8192];
+                try { int n; while ((n = s.Read(b, 0, b.Length)) > 0) { int m = dec.GetChars(b, 0, n, c, 0); lock (lk) { buf.Append(c, 0, m); } } } catch { }
+            });
+            t.IsBackground = true; t.Start();
+        }
+        public string Take() { lock (lk) { if (buf.Length == 0) return ""; string s = buf.ToString(); buf.Clear(); return s; } }
+        public void Send(string text) {
+            try { byte[] bytes = new UTF8Encoding(false).GetBytes(text); Stream bs = p.StandardInput.BaseStream; bs.Write(bytes, 0, bytes.Length); bs.Flush(); } catch { }
+        }
+        public void CloseInput() { try { p.StandardInput.BaseStream.Close(); } catch { } }
+        public bool Exited { get { try { return p == null || p.HasExited; } catch { return true; } } }
+        public int ExitCode { get { try { return p.ExitCode; } catch { return -1; } } }
+        public void Kill() { try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { } }
+    }
+}
+'@
+        return $true
+    } catch { return $false }
+}
+$EvTones = @{ Text = "#E6E9EF"; Muted = "#9AA4B5"; Dim = "#5B6475"; Success = "#7DD3A8"; Warning = "#E8C07D"; Danger = "#F7768E"; Input = "#7AA2F7" }
+function New-EvBrush([string]$hex) { return (New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($hex))) }
+function New-EvRunState {
+    return @{ Runner = $null; Clock = $null; Log = $null; Para = $null; Part = $null; File = ""; Type = ""; Dir = ""; Exe = $null; Args = ""
+              Errors = (New-Object System.Collections.Generic.List[object]); ErrMap = @{}; ErrIdx = -1; Timer = $null }
+}
+function Set-EvRunState([string]$text, [string]$tone = "Muted") {
+    $evRunState.Text = $text; $evRunState.Foreground = New-EvBrush $EvTones[$tone]
+    $bg = @{ Success = "#12352A"; Danger = "#3A1D27"; Warning = "#332A1A" }[$tone]; if (-not $bg) { $bg = "#1E293B" }
+    $evRunChip.Background = New-EvBrush $bg
+}
+function Clear-EvOut {
+    $evRunOut.Document.Blocks.Clear()
+    $para = New-Object System.Windows.Documents.Paragraph; $para.Margin = New-Object System.Windows.Thickness 0
+    $evRunOut.Document.Blocks.Add($para); $evRunOut.Document.PageWidth = [double]::NaN
+    $script:EvRun.Para = $para
+}
+# add program output / messages to the output pane (output may arrive in pieces, e.g. a prompt without a newline)
+function Add-EvOut([string]$text, [string]$tone = "Text") {
+    if (-not $text) { return }
+    if (-not $script:EvRun.Para) { Clear-EvOut }
+    $para = $script:EvRun.Para
+    $text = $text.Replace("`r`n", "`n").Replace("`r", "`n").Replace("`t", "    ")
+    $brush = New-EvBrush $EvTones[$tone]
+    $parts = $text.Split([char]10)
+    for ($i = 0; $i -lt $parts.Length; $i++) {
+        if ($i -gt 0) { $para.Inlines.Add((New-Object System.Windows.Documents.LineBreak)) }
+        if ($parts[$i]) { $r = New-Object System.Windows.Documents.Run $parts[$i]; $r.Foreground = $brush; $para.Inlines.Add($r) }
+    }
+    while ($para.Inlines.Count -gt 6000) { $para.Inlines.Remove($para.Inlines.FirstInline) }
+    $evRunOut.ScrollToEnd()
+}
+function Show-EvRunPane([bool]$show) {
+    # the students list gets narrower while the output pane is open, so code and output both have room
+    if ($show) { $evLeftCol.Width = New-Object System.Windows.GridLength 400 } else { $evLeftCol.Width = New-Object System.Windows.GridLength 610 }
+    if ($show) {
+        $evRunGap.Width = New-Object System.Windows.GridLength 10
+        if ($evRunCol.Width.Value -eq 0) { $evRunCol.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) }
+        $evRunPane.Visibility = "Visible"
+    } else {
+        $evRunGap.Width = New-Object System.Windows.GridLength 0
+        $evRunCol.Width = New-Object System.Windows.GridLength 0
+        $evRunPane.Visibility = "Collapsed"
+    }
+}
+# line numbers next to the code; lines with an error get a red "!"
+function Update-EvGutter {
+    $n = 1; if ($evAnswer.Text) { $n = ($evAnswer.Text -split "`n").Count }
+    $w = ([string]$n).Length
+    $evGutter.Inlines.Clear()
+    $red = New-EvBrush "#DC2626"
+    for ($i = 1; $i -le $n; $i++) {
+        if ($i -gt 1) { $evGutter.Inlines.Add((New-Object System.Windows.Documents.LineBreak)) }
+        if ($script:EvRun.ErrMap.ContainsKey($i)) {
+            $r = New-Object System.Windows.Documents.Run ("! " + ([string]$i).PadLeft($w)); $r.Foreground = $red; $r.FontWeight = "Bold"
+        } else { $r = New-Object System.Windows.Documents.Run ("  " + ([string]$i).PadLeft($w)) }
+        $evGutter.Inlines.Add($r)
+    }
+}
+function Set-EvErrors($list) {
+    $script:EvRun.Errors = $list; $script:EvRun.ErrMap = @{}; $script:EvRun.ErrIdx = -1
+    foreach ($e in $list) { if (-not $script:EvRun.ErrMap.ContainsKey($e.Line)) { $script:EvRun.ErrMap[$e.Line] = $e.Msg } }
+    Update-EvGutter; Update-EvErrBar
+}
+# compiler messages -> @{ Line; Msg } for the answer file (gcc / g++ / javac)
+function Get-EvCompileErrors([string]$text, [string]$file) {
+    $list = New-Object System.Collections.Generic.List[object]
+    $f = [regex]::Escape($file)
+    foreach ($ln in ($text -split "`r?`n")) {
+        $m = [regex]::Match($ln, '(?:^|[\\/])' + $f + ':(\d+):(?:\d+:)?\s*(?:fatal )?error:\s*(.*)$')
+        if ($m.Success) { $list.Add(@{ Line = [int]$m.Groups[1].Value; Msg = $m.Groups[2].Value.Trim() }) }
+    }
+    return ,$list
+}
+# a crash with a line number (Python traceback, Java exception) -> @{ Line; Msg }
+function Get-EvRuntimeErrors([string]$text, [string]$file, [string]$type) {
+    $list = New-Object System.Collections.Generic.List[object]
+    $f = [regex]::Escape($file)
+    $lines = @($text -split "`r?`n" | Where-Object { $_.Trim() })
+    if ($type -eq "python") {
+        $ms = [regex]::Matches($text, 'File "(?:[^"]*[\\/])?' + $f + '", line (\d+)')
+        if ($ms.Count) { $msg = ""; if ($lines.Count) { $msg = $lines[$lines.Count - 1].Trim() }; $list.Add(@{ Line = [int]$ms[$ms.Count - 1].Groups[1].Value; Msg = $msg }) }
+    } elseif ($type -eq "java") {
+        $m = [regex]::Match($text, '\(' + $f + ':(\d+)\)')
+        if ($m.Success) { $msg = ($lines | Where-Object { $_ -match 'Exception|Error' } | Select-Object -First 1); $list.Add(@{ Line = [int]$m.Groups[1].Value; Msg = ([string]$msg).Trim() }) }
+    }
+    return ,$list
+}
+# the error of the line the cursor is on (or a summary) under the code
+function Update-EvErrBar {
+    $errs = $script:EvRun.Errors
+    if (-not $errs -or $errs.Count -eq 0) { $evErrBar.Visibility = "Collapsed"; return }
+    $line = 0; try { $line = $evAnswer.GetLineIndexFromCharacterIndex($evAnswer.CaretIndex) + 1 } catch { }
+    if ($script:EvRun.ErrMap.ContainsKey($line)) { $evErrText.Text = ("Line " + $line + ":  " + $script:EvRun.ErrMap[$line]) }
+    else { $evErrText.Text = ([string]$errs.Count + " error(s) - first on line " + $errs[0].Line + ". Lines with an error are marked with a red ! - click 'Next error'.") }
+    $evNextErr.Visibility = "Visible"
+    $evErrBar.Visibility = "Visible"
+}
+function Show-EvCodeLine([int]$line) {
+    $lines = $evAnswer.Text -split "`n"
+    if ($line -lt 1 -or $line -gt $lines.Count) { return }
+    $start = 0; for ($i = 0; $i -lt $line - 1; $i++) { $start += $lines[$i].Length + 1 }
+    [void]$evAnswer.Focus()
+    $evAnswer.Select($start, $lines[$line - 1].TrimEnd("`r").Length)
+    $evAnswer.ScrollToLine([Math]::Max(0, $line - 3))
+    Update-EvErrBar
+}
+function Show-EvNextError {
+    $errs = $script:EvRun.Errors; if (-not $errs -or $errs.Count -eq 0) { return }
+    $script:EvRun.ErrIdx = ($script:EvRun.ErrIdx + 1) % $errs.Count
+    Show-EvCodeLine $errs[$script:EvRun.ErrIdx].Line
+}
+function Set-EvRunning([bool]$on) {
+    $evRunStop.IsEnabled = $on; $evRunEof.IsEnabled = $on; $evRunInput.IsEnabled = $on
+    if ($on) { [void]$evRunInput.Focus() }
+}
+function Stop-EvRun([string]$why) {
+    $R = $script:EvRun
+    if (-not $R.Runner) { return }
+    $R.Runner.Kill(); Start-Sleep -Milliseconds 80
+    $t = $R.Runner.Take(); if ($t) { Add-EvOut $t }
+    Add-EvOut ("`n--- " + $why + " ---`n") "Warning"
+    $R.Runner = $null; Set-EvRunning $false; Set-EvRunState $why "Warning"
+}
+# leave run mode quietly (another student / part chosen, window closing)
+function Reset-EvRun {
+    if ($script:EvRun.Runner) { $script:EvRun.Runner.Kill(); $script:EvRun.Runner = $null }
+    Set-EvRunning $false
+    $script:EvRun.Errors = New-Object System.Collections.Generic.List[object]; $script:EvRun.ErrMap = @{}; $script:EvRun.ErrIdx = -1
+    $evErrBar.Visibility = "Collapsed"
+    Clear-EvOut; Set-EvRunState "ready" "Muted"
+    if ($evRunPane.Visibility -eq "Visible") { Add-EvOut "Click 'Run code' (F5) to run this answer.`n" "Dim" }
+}
+# F5: compile the answer (copy), show errors on their lines, start the program in the output pane
+function Start-EvRun {
+    $si = $evStudents.SelectedIndex; $pi = $evParts.SelectedIndex
+    if ($si -lt 0 -or $pi -lt 0) { return }
+    $st = $script:EvList[$si]; $p = $st.Parts[$pi]
+    if ($p.Type -eq "text") { Set-EvStatus "This is a theory answer - there is nothing to run."; return }
+    if ($st.Problem -or -not $p.Path -or -not (Test-Path -LiteralPath $p.Path)) { Set-EvStatus "This submission has no answer file for this question - nothing to run."; return }
+    if ($script:EvRun.Runner) { $script:EvRun.Runner.Kill(); $script:EvRun.Runner = $null }
+    $R = $script:EvRun
+    Show-EvRunPane $true
+    Clear-EvOut; Set-EvErrors (New-Object System.Collections.Generic.List[object]); Set-EvRunning $false
+    $file = Split-Path $p.Path -Leaf
+    $dir = Join-Path $st.Dir ("_live_" + $p.Index)
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    Copy-Item -LiteralPath $p.Path -Destination (Join-Path $dir $file) -Force
+    $R.File = $file; $R.Type = $p.Type; $R.Dir = $dir; $R.Exe = $null; $R.Args = ""
+    $missing = ""; $cr = $null
+    Set-EvRunState "compiling..." "Muted"
+    Add-EvOut ("--- " + $st.Enroll + "  -  " + $p.Label + "  (" + $file + ") ---`n") "Dim"
+    $script:EvWin.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background)
+    $script:EvWin.Cursor = [System.Windows.Input.Cursors]::Wait
+    try {
+        switch ($p.Type) {
+            "java" {
+                $javac = Find-Tool @("javac"); $java = Find-Tool @("java")
+                if (-not $javac -or -not $java) { $missing = "a Java JDK (javac)"; break }
+                $cr = Invoke-Program $javac ('"' + $file + '"') $dir "" 60
+                $cls = Get-JavaClass ([System.IO.File]::ReadAllText((Join-Path $dir $file)))
+                if (-not $cls) { $cls = [System.IO.Path]::GetFileNameWithoutExtension($file) }
+                $R.Exe = $java; $R.Args = ("-cp . " + $cls)
+            }
+            { $_ -eq "c" -or $_ -eq "cpp" } {
+                if ($p.Type -eq "c") { $cc = Find-Tool @("gcc") } else { $cc = Find-Tool @("g++") }
+                if (-not $cc) { $missing = "a C/C++ compiler (gcc / g++)"; break }
+                # compiled together with the answer so that printf output appears at once (not only at the end)
+                [System.IO.File]::WriteAllText((Join-Path $dir "zz_unbuffered.c"), "#include <stdio.h>`n static void __attribute__((constructor)) eval_unbuffered(void) { setvbuf(stdout, NULL, _IONBF, 0); setvbuf(stderr, NULL, _IONBF, 0); }`n", $Utf8NoBom)
+                $cr = Invoke-Program $cc ('"' + $file + '" zz_unbuffered.c -o answer.exe') $dir "" 60
+                $R.Exe = (Join-Path $dir "answer.exe"); $R.Args = ""
+            }
+            "python" {
+                $py = Find-Tool @("py", "python", "python3")
+                if (-not $py) { $missing = "Python"; break }
+                $R.Exe = $py; $R.Args = ('-u "' + $file + '"')
+            }
+        }
+    } finally { $script:EvWin.Cursor = $null }
+    if ($missing) {
+        Add-EvOut ("To run this answer this PC needs " + $missing + ".`n") "Warning"
+        Set-EvRunState "cannot run here" "Warning"; return
+    }
+    if ($cr) {
+        $out = ($cr.Out + $cr.Err).Trim()
+        foreach ($ln in ($out -split "`r?`n")) {
+            if (-not $ln) { continue }
+            $tone = "Muted"; if ($ln -match '\berror\b') { $tone = "Danger" } elseif ($ln -match '\bwarning\b') { $tone = "Warning" }
+            Add-EvOut ($ln + "`n") $tone
+        }
+        if ($cr.ExitCode -ne 0) {
+            $errs = Get-EvCompileErrors $out $file
+            Set-EvErrors $errs
+            if ($errs.Count) { Set-EvRunState ([string]$errs.Count + " compile error(s)") "Danger"; $script:EvRun.ErrIdx = -1; Show-EvNextError }
+            else { Set-EvRunState "does not compile" "Danger" }
+            return
+        }
+    }
+    if (-not (Initialize-EvRunner)) { Add-EvOut "Running here is not possible on this PC - use 'Run tests for this student'.`n" "Warning"; Set-EvRunState "cannot run here" "Warning"; return }
+    $oldIn = $null; try { $oldIn = [Console]::InputEncoding; [Console]::InputEncoding = $Utf8NoBom } catch { }
+    $run = New-Object ExamRun.Runner
+    try {
+        $ok = $run.Start($R.Exe, $R.Args, $dir)
+        if (-not $ok) { Start-Sleep -Milliseconds 1500; $run = New-Object ExamRun.Runner; $ok = $run.Start($R.Exe, $R.Args, $dir) }
+    } finally { if ($oldIn) { try { [Console]::InputEncoding = $oldIn } catch { } } }
+    if (-not $ok) {
+        Add-EvOut ("The program could not be started on this PC (" + $run.Error + ").`nThis is a Windows restriction, not a mistake in the answer.`n") "Warning"
+        Set-EvRunState "could not start" "Warning"; return
+    }
+    Add-EvOut "--- running: type the program's input below and press Enter ---`n" "Dim"
+    $R.Runner = $run; $R.Clock = [System.Diagnostics.Stopwatch]::StartNew(); $R.Log = New-Object System.Text.StringBuilder
+    Set-EvRunState "running" "Success"; Set-EvRunning $true
+    if (-not $R.Timer) {
+        $R.Timer = New-Object System.Windows.Threading.DispatcherTimer
+        $R.Timer.Interval = [TimeSpan]::FromMilliseconds(60)
+        $R.Timer.Add_Tick({ try { Update-EvRun } catch { } })
+    }
+    $R.Timer.Start()
+}
+# timer: new output, program finished, time limit
+function Update-EvRun {
+    $R = $script:EvRun
+    if (-not $R.Runner) { if ($R.Timer) { $R.Timer.Stop() }; return }
+    $t = $R.Runner.Take(); if ($t) { Add-EvOut $t; [void]$R.Log.Append($t) }
+    if ($R.Runner.Exited) {
+        Start-Sleep -Milliseconds 80
+        $t = $R.Runner.Take(); if ($t) { Add-EvOut $t; [void]$R.Log.Append($t) }
+        $code = $R.Runner.ExitCode; $secs = [Math]::Round($R.Clock.Elapsed.TotalSeconds, 1)
+        $R.Runner = $null; $R.Timer.Stop(); Set-EvRunning $false
+        if ($code -eq 0) { Add-EvOut ("`n--- finished in " + $secs + " s ---`n") "Success"; Set-EvRunState "finished" "Success" }
+        else {
+            Add-EvOut ("`n--- ended with exit code " + $code + " (runtime error?) ---`n") "Warning"
+            $errs = Get-EvRuntimeErrors $R.Log.ToString() $R.File $R.Type
+            Set-EvErrors $errs
+            if ($errs.Count) { Set-EvRunState ("runtime error on line " + $errs[0].Line) "Danger"; $R.ErrIdx = -1; Show-EvNextError } else { Set-EvRunState "runtime error" "Warning" }
+        }
+        return
+    }
+    if ($R.Clock.Elapsed.TotalSeconds -ge $EvRunLimitSec) { Stop-EvRun ("stopped after " + ($EvRunLimitSec / 60) + " minutes") }
+}
+function Send-EvInput {
+    $R = $script:EvRun; if (-not $R.Runner) { return }
+    $t = $evRunInput.Text; $evRunInput.Text = ""
+    Add-EvOut ($t + "`n") "Input"
+    $R.Runner.Send($t + "`n")
+}
+
 function Open-EvFolder([string]$path) {
     $rsa = $null
     $found = Find-SubmissionFiles $path
@@ -2259,9 +2660,34 @@ function Show-EvaluateWindow([string]$StartFolder) {
     $ew.Add_ContentRendered({ if ($script:EvStart -and (Test-Path -LiteralPath $script:EvStart)) { $f = $script:EvStart; $script:EvStart = $null; Invoke-Safe { Open-EvFolder $f } } })
     $script:EvWin = $ew
     foreach ($n in @("evTitle","evChoose","evRunAll","evSave","evCsv","evStatus","evStudents","evStudentBox","evInfo","evRunOne","evParts",
-                     "evAnswerLbl","evAnswer","evTests","evMarks","evMax","evUseSuggested","evRemark")) {
+                     "evAnswerLbl","evAnswer","evTests","evMarks","evMax","evUseSuggested","evRemark",
+                     "evRunCode","evRunGap","evRunCol","evGutterScroll","evGutter","evErrBar","evNextErr","evErrText","evRunPane","evRunChip",
+                     "evLeftCol","evRunState","evRunHide","evRunStop","evRunAgain","evRunEof","evRunInput","evRunOut")) {
         Set-Variable -Name $n -Value $ew.FindName($n) -Scope Script
     }
+    $script:EvRun = New-EvRunState
+    Clear-EvOut
+    # run an answer next to its code
+    $evAnswer.AddHandler([System.Windows.Controls.ScrollViewer]::ScrollChangedEvent, [System.Windows.Controls.ScrollChangedEventHandler]{ param($s, $e) $evGutterScroll.ScrollToVerticalOffset($e.VerticalOffset) })
+    $evAnswer.Add_SelectionChanged({ if ($script:EvRun.Errors.Count) { Update-EvErrBar } })
+    $evRunCode.Add_Click({ Invoke-Safe { Start-EvRun } })
+    $evRunAgain.Add_Click({ Invoke-Safe { Start-EvRun } })
+    $evRunStop.Add_Click({ Invoke-Safe { Stop-EvRun "stopped" } })
+    $evRunHide.Add_Click({ Invoke-Safe { if ($script:EvRun.Runner) { Stop-EvRun "stopped" }; Show-EvRunPane $false } })
+    $evRunEof.Add_Click({ if ($script:EvRun.Runner) { $script:EvRun.Runner.CloseInput(); Add-EvOut "(end of input)`n" "Dim"; [void]$evRunInput.Focus() } })
+    $evNextErr.Add_Click({ Invoke-Safe { Show-EvNextError } })
+    $evRunInput.Add_PreviewKeyDown({ param($s, $e)
+        if ($e.Key -eq "Return") { Send-EvInput; $e.Handled = $true }
+        elseif ($e.Key -eq "Z" -and [System.Windows.Input.Keyboard]::Modifiers -eq "Control") { if ($script:EvRun.Runner) { $script:EvRun.Runner.CloseInput(); Add-EvOut "(end of input)`n" "Dim" }; $e.Handled = $true }
+        elseif ($e.Key -eq "C" -and [System.Windows.Input.Keyboard]::Modifiers -eq "Control" -and $evRunInput.SelectionLength -eq 0) { Stop-EvRun "stopped with Ctrl+C"; $e.Handled = $true }
+    })
+    $ew.Add_PreviewKeyDown({ param($s, $e)
+        if (-not $evStudentBox.IsEnabled) { return }
+        $ctrl = ([System.Windows.Input.Keyboard]::Modifiers -eq "Control")
+        if ($e.Key -eq "F5") { Invoke-Safe { Start-EvRun }; $e.Handled = $true }
+        elseif ($e.Key -eq "F4") { if ($script:EvRun.Runner) { Stop-EvRun "stopped" }; Show-EvRunPane ($evRunPane.Visibility -ne "Visible"); $e.Handled = $true }
+        elseif ($ctrl -and $e.Key -eq "E") { Show-EvNextError; $e.Handled = $true }
+    })
     $evTitle.Text = "Evaluate  -  " + $script:Exam.Title
     $script:EvList = New-Object System.Collections.ArrayList
     $script:EvFolder = $null; $script:EvLoading = $false; $script:EvDirty = $false; $script:EvRsa = $null
@@ -2347,6 +2773,7 @@ function Show-EvaluateWindow([string]$StartFolder) {
             if ($r -eq "Cancel") { $e.Cancel = $true; return }
             if ($r -eq "Yes") { try { [void](Save-AllMarks $script:EvList $script:EvFolder) } catch { } }
         }
+        if ($script:EvRun) { if ($script:EvRun.Runner) { $script:EvRun.Runner.Kill(); $script:EvRun.Runner = $null }; if ($script:EvRun.Timer) { $script:EvRun.Timer.Stop() } }
     })
     [void]$ew.ShowDialog()
     if ($script:EvalTemp -and (Test-Path -LiteralPath $script:EvalTemp)) { Remove-Item -LiteralPath $script:EvalTemp -Recurse -Force -ErrorAction SilentlyContinue }
@@ -2496,6 +2923,97 @@ $dgTests.Add_PreviewKeyDown({ param($s, $e) if ($e.Key -eq "Delete" -and -not $d
 # exam details
 foreach ($tb in @($txtTitle, $txtSubject, $txtInstitution, $txtUniversity, $txtInstitute, $txtExamName, $txtSubjectName,
                   $txtDate, $txtSemester, $txtSet, $txtTime, $txtInstructions, $wb0, $wb1, $wb2, $wb3, $wb4, $wb5)) { $tb.Add_TextChanged({ Mark-Dirty }) }
+# date: type it, or pick it from the calendar (written as dd-mm-yyyy, the format of the GMIU paper)
+$script:DateFormats = [string[]]@("dd-MM-yyyy", "d-M-yyyy", "dd/MM/yyyy", "d/M/yyyy", "dd.MM.yyyy", "d.M.yyyy", "yyyy-MM-dd")
+$script:DatePicking = $false
+$btnDate.Add_Click({
+    $d = [datetime]::MinValue
+    $script:DatePicking = $true
+    try {
+        if ([datetime]::TryParseExact($txtDate.Text.Trim(), $script:DateFormats, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)) {
+            $calDate.SelectedDate = $d; $calDate.DisplayDate = $d
+        } else { $calDate.SelectedDate = $null; $calDate.DisplayDate = [datetime]::Today }
+    } finally { $script:DatePicking = $false }
+    $popDate.IsOpen = $true
+    [void]$calDate.Focus()
+})
+function Set-PaperDate([datetime]$d) {
+    $txtDate.Text = $d.ToString("dd-MM-yyyy", [Globalization.CultureInfo]::InvariantCulture)
+    $popDate.IsOpen = $false
+    [void][System.Windows.Input.Mouse]::Capture($null)      # the calendar keeps the mouse after a click otherwise
+}
+# a click on a day (or Enter) takes the date; arrow keys only move around the calendar
+$calDate.Add_PreviewMouseLeftButtonUp({ param($s, $e)
+    $o = $e.OriginalSource
+    while ($o -and -not ($o -is [System.Windows.Controls.Primitives.CalendarDayButton])) {
+        if ($o -is [System.Windows.Media.Visual] -or $o -is [System.Windows.Media.Media3D.Visual3D]) { $o = [System.Windows.Media.VisualTreeHelper]::GetParent($o) } else { $o = $null }
+    }
+    if (-not $o) { return }
+    $calDate.Dispatcher.BeginInvoke([Action]{ if ($calDate.SelectedDate) { Set-PaperDate $calDate.SelectedDate } }, [System.Windows.Threading.DispatcherPriority]::Input) | Out-Null
+})
+$calDate.Add_PreviewKeyDown({ param($s, $e)
+    if ($e.Key -eq "Return" -and $calDate.SelectedDate) { Set-PaperDate $calDate.SelectedDate; $e.Handled = $true }
+    elseif ($e.Key -eq "Escape") { $popDate.IsOpen = $false; $e.Handled = $true }
+})
+$btnDateToday.Add_Click({ Set-PaperDate ([datetime]::Today) })
+# time: type it, or pick start + end (or start + duration) on the clock - written as "10:30 AM to 1:00 PM"
+foreach ($cb in @($tmFromH, $tmToH)) { foreach ($h in 1..12) { [void]$cb.Items.Add([string]$h) } }
+foreach ($cb in @($tmFromM, $tmToM)) { for ($m = 0; $m -lt 60; $m += 5) { [void]$cb.Items.Add($m.ToString("00")) } }
+foreach ($cb in @($tmFromAP, $tmToAP)) { [void]$cb.Items.Add("AM"); [void]$cb.Items.Add("PM") }
+$script:TimeLoading = $false
+function Set-ClockParts($h, $m, $ap, [datetime]$t) {
+    $hh = $t.Hour % 12; if ($hh -eq 0) { $hh = 12 }
+    $mm = $t.Minute.ToString("00")
+    if (-not $m.Items.Contains($mm)) { [void]$m.Items.Add($mm); $m.Items.SortDescriptions.Add((New-Object System.ComponentModel.SortDescription("", "Ascending"))) }
+    $h.SelectedItem = [string]$hh; $m.SelectedItem = $mm
+    if ($t.Hour -lt 12) { $ap.SelectedItem = "AM" } else { $ap.SelectedItem = "PM" }
+}
+function Get-ClockTime($h, $m, $ap) {
+    if ($null -eq $h.SelectedItem -or $null -eq $m.SelectedItem -or $null -eq $ap.SelectedItem) { return $null }
+    $hh = [int]$h.SelectedItem % 12; if ($ap.SelectedItem -eq "PM") { $hh += 12 }
+    return [datetime]::Today.AddHours($hh).AddMinutes([int]$m.SelectedItem)
+}
+function Format-ClockTime([datetime]$t) { return $t.ToString("h:mm tt", [Globalization.CultureInfo]::InvariantCulture) }
+function Update-ClockPreview {
+    if ($script:TimeLoading) { return }
+    $a = Get-ClockTime $tmFromH $tmFromM $tmFromAP; $b = Get-ClockTime $tmToH $tmToM $tmToAP
+    if (-not $a -or -not $b) { $tmPreview.Text = ""; $tmOk.IsEnabled = $false; return }
+    if ($b -le $a) { $tmPreview.Text = "The end time must be after the start time."; $tmPreview.Foreground = [System.Windows.Media.Brushes]::Firebrick; $tmOk.IsEnabled = $false; return }
+    $d = $b - $a; $len = [string][int][Math]::Floor($d.TotalHours) + " h"; if ($d.Minutes) { $len += " " + $d.Minutes + " min" }; if ($d.TotalHours -lt 1) { $len = [string]$d.Minutes + " min" }
+    $tmPreview.Text = (Format-ClockTime $a) + " to " + (Format-ClockTime $b) + "   (" + $len + ")"
+    $tmPreview.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(15, 23, 42)); $tmOk.IsEnabled = $true
+}
+foreach ($cb in @($tmFromH, $tmFromM, $tmFromAP, $tmToH, $tmToM, $tmToAP)) { $cb.Add_SelectionChanged({ Update-ClockPreview }) }
+function Set-ClockDuration([int]$minutes) {
+    $a = Get-ClockTime $tmFromH $tmFromM $tmFromAP; if (-not $a) { return }
+    $b = $a.AddMinutes($minutes); if ($b.Date -ne $a.Date) { $b = $a.Date.AddHours(23).AddMinutes(55) }
+    Set-ClockParts $tmToH $tmToM $tmToAP $b; Update-ClockPreview
+}
+$tmD60.Add_Click({ Set-ClockDuration 60 }); $tmD90.Add_Click({ Set-ClockDuration 90 })
+$tmD120.Add_Click({ Set-ClockDuration 120 }); $tmD180.Add_Click({ Set-ClockDuration 180 })
+$btnTime.Add_Click({
+    # open on the typed time, or 10:00 AM to 11:00 AM
+    $a = [datetime]::Today.AddHours(10); $b = $a.AddHours(1)
+    $mt = [regex]::Match($txtTime.Text, '(\d{1,2})[:.](\d{2})\s*([AaPp])\.?[Mm]\.?\s*(?:to|-|' + [char]0x2013 + ')\s*(\d{1,2})[:.](\d{2})\s*([AaPp])\.?[Mm]\.?')
+    if ($mt.Success) {
+        $f = { param($hs, $ms, $aps) $hh = [int]$hs % 12; if ($aps -match '[Pp]') { $hh += 12 }; [datetime]::Today.AddHours($hh).AddMinutes([Math]::Min(59, [int]$ms)) }
+        $a = & $f $mt.Groups[1].Value $mt.Groups[2].Value $mt.Groups[3].Value
+        $b = & $f $mt.Groups[4].Value $mt.Groups[5].Value $mt.Groups[6].Value
+    }
+    $script:TimeLoading = $true
+    try { Set-ClockParts $tmFromH $tmFromM $tmFromAP $a; Set-ClockParts $tmToH $tmToM $tmToAP $b } finally { $script:TimeLoading = $false }
+    Update-ClockPreview
+    $popTime.IsOpen = $true
+    [void]$tmFromH.Focus()
+})
+$tmOk.Add_Click({
+    $a = Get-ClockTime $tmFromH $tmFromM $tmFromAP; $b = Get-ClockTime $tmToH $tmToM $tmToAP
+    if (-not $a -or -not $b -or $b -le $a) { return }
+    $txtTime.Text = (Format-ClockTime $a) + " to " + (Format-ClockTime $b)
+    $popTime.IsOpen = $false
+})
+$tmCancel.Add_Click({ $popTime.IsOpen = $false })
+$popTime.Add_KeyDown({ param($s, $e) if ($e.Key -eq "Escape") { $popTime.IsOpen = $false; $e.Handled = $true } })
 $cmbExits.Add_SelectionChanged({ Mark-Dirty })
 $cmbCOCount.Add_SelectionChanged({ if ($script:Loading) { return }; $script:Exam.COCount = [int]$cmbCOCount.SelectedIndex + 1; Fill-COItems; Mark-Dirty })
 $pwd1.Add_PasswordChanged({ Mark-Dirty })
