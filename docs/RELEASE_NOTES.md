@@ -1,7 +1,15 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.2
+## What's new in v0.1.3
+
+- **Live clock in the student exam room:** the time (to the second) at the top right of every exam screen and
+  in the editor, plus in the window title. It reads the PC clock and keeps ticking while students type, code
+  compiles or a program runs. Make sure the lab PCs show the right time (Set time automatically).
+- **Fix:** Ctrl+S in the student editor now saves. Before, Windows treated it as "pause output": nothing was
+  saved and the next key the student pressed was lost.
+
+## v0.1.2
 
 - **Run code in Evaluate:** the faculty can compile and run a student's answer right next to its code, like F5
   in the exam room: live output, type the program's input, Stop, compile errors marked on their lines, Python /

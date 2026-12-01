@@ -80,6 +80,10 @@ Works on Windows 10/11 as it is - nothing to install.
 3. DURING THE EXAM (student side)
 -------------------------------------------------------------------------------
   - The exam window is maximized and kept on top.
+  - A live CLOCK (time, to the second) is shown at the top right of every
+    exam screen and in the editor, and in the window title. It is the PC's
+    own clock - make sure the lab PCs show the right time before the exam
+    (Windows Settings > Time & language > Set time automatically).
   - Students write answers INSIDE the window in a full-screen editor.
   - Leaving the window LOCKS the exam: the window shows EXAM VIOLATION and
     only the faculty password unlocks it (type U on the lock screen).

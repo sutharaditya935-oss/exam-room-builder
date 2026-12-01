@@ -42,6 +42,70 @@ namespace ExamVT {
     }
 }
 '@ } catch { }
+    # Live clock: a background timer reads the PC clock 5 times a second and rewrites only the clock's
+    # characters in place (WriteConsoleOutputCharacter: no cursor move, colours kept), so it keeps
+    # ticking while the student types, a program runs or the room waits for input. Before each write it
+    # checks that its own text is still there - if the screen scrolled or was redrawn it stops instead of
+    # writing over anything else. The window title shows the time as well (to the minute).
+    try { Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Text; using System.Threading; using System.Globalization; using System.Runtime.InteropServices;
+namespace ExamVT {
+    public static class Clock {
+        [StructLayout(LayoutKind.Sequential)] struct COORD { public short X; public short Y; }
+        [StructLayout(LayoutKind.Sequential)] struct SMALL_RECT { public short L, T, R, B; }
+        [StructLayout(LayoutKind.Sequential)] struct CSBI { public COORD Size; public COORD Cursor; public ushort Attr; public SMALL_RECT Win; public COORD Max; }
+        [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool WriteConsoleOutputCharacterW(IntPtr h, string s, uint n, COORD at, out uint written);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool ReadConsoleOutputCharacterW(IntPtr h, StringBuilder s, uint n, COORD at, out uint read);
+        [DllImport("kernel32.dll")] static extern bool GetConsoleScreenBufferInfo(IntPtr h, out CSBI info);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool SetConsoleTitleW(string t);
+        static readonly object lk = new object();
+        static Timer timer; static IntPtr hOut;
+        static int row = -1, col = 0; static string shown = "";
+        static string titleBase = ""; static string titleShown = ""; static DateTime tzCleared = DateTime.MinValue;
+        public static int Width { get { return 13; } }
+        // the clock text, always 13 characters: " 10:42:07 AM "
+        public static string Text() {
+            if ((DateTime.UtcNow - tzCleared).TotalSeconds > 60) { TimeZoneInfo.ClearCachedData(); tzCleared = DateTime.UtcNow; }   // follow a time zone / clock change
+            return (" " + DateTime.Now.ToString("h:mm:ss tt", CultureInfo.InvariantCulture)).PadRight(13);
+        }
+        public static void Start(string title) {
+            lock (lk) {
+                titleBase = title ?? "";
+                if (timer != null) return;
+                hOut = GetStdHandle(-11);
+                timer = new Timer(Tick, null, Timeout.Infinite, Timeout.Infinite);   // created paused, started once stored
+                timer.Change(0, Timeout.Infinite);
+            }
+        }
+        // the next update lands just after the next full second (and never waits longer than 250 ms)
+        static int NextDelay() { int ms = 1000 - DateTime.Now.Millisecond + 15; return Math.Max(15, Math.Min(250, ms)); }
+        // the clock now sits at (r, c), and 'text' is what the screen shows there right now
+        public static void Place(int r, int c, string text) { lock (lk) { row = r; col = c; shown = text ?? ""; } }
+        public static void Hide() { lock (lk) { row = -1; shown = ""; } }
+        public static bool Visible { get { lock (lk) { return row >= 0; } } }
+        public static string Shown { get { lock (lk) { return shown; } } }
+        static void Tick(object o) {
+            try {
+                lock (lk) {
+                    string t = Text();
+                    string tt = titleBase + "   " + DateTime.Now.ToString("h:mm tt", CultureInfo.InvariantCulture);
+                    if (tt != titleShown) { SetConsoleTitleW(tt); titleShown = tt; }
+                    if (row < 0 || t == shown) return;
+                    CSBI bi; if (!GetConsoleScreenBufferInfo(hOut, out bi)) return;
+                    if (col < 0 || col + t.Length > bi.Size.X || row >= bi.Size.Y) { row = -1; return; }
+                    COORD at = new COORD(); at.X = (short)col; at.Y = (short)row;
+                    StringBuilder cur = new StringBuilder(t.Length + 1); uint got;
+                    if (!ReadConsoleOutputCharacterW(hOut, cur, (uint)t.Length, at, out got)) return;
+                    if (cur.ToString(0, (int)Math.Min(got, (uint)cur.Length)) != shown) { row = -1; return; }   // not our clock any more: stop
+                    uint w; if (WriteConsoleOutputCharacterW(hOut, t, (uint)t.Length, at, out w)) shown = t;
+                }
+            } catch { }
+            finally { try { timer.Change(NextDelay(), Timeout.Infinite); } catch { } }
+        }
+    }
+}
+'@ } catch { }
     $vh = [ExamVT.Con]::GetStdHandle(-11); $vm = [uint32]0
     if ([ExamVT.Con]::GetConsoleMode($vh, [ref]$vm)) { $Global:VT = [ExamVT.Con]::SetConsoleMode($vh, ($vm -bor 0x0004)) }   # virtual terminal processing
 } catch { }
@@ -157,6 +221,8 @@ if (-not $FacultyHash) { Fail-Start "This exam has no faculty password set." }
 $TotalMarks = 0; foreach ($q in $Questions) { $TotalMarks += $q.Marks }
 # a recognisable window / tab title (classic console and Windows Terminal)
 try { $Host.UI.RawUI.WindowTitle = "Exam Room - " + $Exam.Title } catch { }
+$ClockOn = $false
+try { if ('ExamVT.Clock' -as [type]) { [ExamVT.Clock]::Start("Exam Room - " + $Exam.Title); $ClockOn = $true } } catch { }
 
 # ==================== EXAM LOCKDOWN (Windows only) ====================
 # NOTE: a script cannot truly block Alt+Tab / Win / Ctrl+Alt+Del / Task Manager.
@@ -372,13 +438,35 @@ function Write-Key([string]$k, [string]$text, [string]$tone = 'Muted') {
     Out-Style ("  " + $text) $tone
 }
 # the header panel on every screen: accent stripe, exam title, subject line, and what this screen is
+# ---- the live clock (top right of every screen; see ExamVT.Clock) ----
+function Get-ClockText { if ($ClockOn) { try { return [ExamVT.Clock]::Text() } catch { } }; return "" }
+function Hide-Clock { if ($ClockOn) { try { [ExamVT.Clock]::Hide() } catch { } } }
+# the clock is written last on its row; then the timer keeps it up to date in place
+function Write-ClockHere([string]$bg) {
+    $ct = Get-ClockText; if (-not $ct) { return }
+    $r = [Console]::CursorTop; $c = [Console]::CursorLeft
+    if ($bg) { Write-Con $ct 'Accent' $bg $true } else { Write-Con $ct 'Accent' '' $true }
+    try { [ExamVT.Clock]::Place($r, $c, $ct) } catch { }
+}
+# a panel row with the clock at its right end (falls back to a plain row when there is no room)
+function Write-PanelRowClock([string[]]$parts, [string]$bg = 'Panel') {
+    $w = 79; try { $w = [Math]::Max(40, [Console]::WindowWidth - 1) } catch { }
+    $ct = Get-ClockText
+    if (-not $ct -or $w -lt 60) { Write-PanelRow $parts $bg; return }
+    $label = "time"
+    Write-ConRow ($parts + @(" ", "Text")) $bg ($w - $ct.Length - $label.Length)
+    Write-Con $label 'Dim' $bg
+    Write-ClockHere $bg
+    [Console]::WriteLine()
+}
 function Banner([string]$sub, [string]$tone = 'Accent') {
+    Hide-Clock
     Clear-Host
     $info = @()
     if ($Exam.SubjectCode) { $info += ("Subject code " + $Exam.SubjectCode) }
     if ($Exam.Institution) { $info += [string]$Exam.Institution }
     Write-PanelRow @()
-    Write-PanelRow @("  ", "Text", $Stripe, $tone, "  EXAM ROOM   ", "Dim", [string]$Exam.Title, "Text!")
+    Write-PanelRowClock @("  ", "Text", $Stripe, $tone, "  EXAM ROOM   ", "Dim", [string]$Exam.Title, "Text!")
     if ($info.Count) { Write-PanelRow @(("     " + ($info -join ("  " + $Bullet + "  "))), "Muted") }
     if ($sub) { Write-PanelRow @(("     " + $sub), ($tone + "!")) }
     Write-PanelRow @()
@@ -879,11 +967,18 @@ function Edit-AnswerFullScreen($q) {
     $Run = New-PaneState                                  # the run pane (F5): output, errors, running program
     $oldCtrlC = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true          # Ctrl+C / Ctrl+S etc. come to the editor
+    # Without this the console treats Ctrl+S as "pause output" while the editor waits for keys:
+    # the save never arrives and the next key is swallowed. Line/echo input off = keys come straight here.
+    $inH = [IntPtr]::Zero; $oldInMode = [uint32]0; $inModeSet = $false
+    try {
+        $inH = [ExamVT.Con]::GetStdHandle(-10)
+        if ([ExamVT.Con]::GetConsoleMode($inH, [ref]$oldInMode)) { $inModeSet = [ExamVT.Con]::SetConsoleMode($inH, [uint32]($oldInMode -band [uint32]4294967289)) }   # clear LINE_INPUT (2) + ECHO_INPUT (4)
+    } catch { }
     try {
         while ($true) {
             # ================= draw =================
             $W = [Console]::WindowWidth; $H = [Console]::WindowHeight
-            if ($W -ne $lastW -or $H -ne $lastH) { [Console]::ResetColor(); Clear-Host; $lastW = $W; $lastH = $H }
+            if ($W -ne $lastW -or $H -ne $lastH) { Hide-Clock; [Console]::ResetColor(); Clear-Host; $lastW = $W; $lastH = $H }
             $rows = [Math]::Max(1, $H - 3)
             # split view: code on the left, the output pane on the right
             $paneOn = $Run.Pane; $edW = $W - 1; $ow = 0
@@ -901,8 +996,13 @@ function Edit-AnswerFullScreen($q) {
 
             # top bar: question label (accent), title, then type / marks / file in a softer tone
             [Console]::SetCursorPosition(0, 0)
-            Write-ConRow @(("  " + $Stripe + " "), "Accent", ($q.Label + "   "), "Accent!", ($q.Title + "      "), "Text!",
-                           ($LangInfo[$q.Type].Name + "  " + $Bullet + "  " + $q.Marks + " marks  " + $Bullet + "  " + $q.File), "Muted") 'Panel' ($W - 1)
+            $topParts = @(("  " + $Stripe + " "), "Accent", ($q.Label + "   "), "Accent!", ($q.Title + "      "), "Text!",
+                          ($LangInfo[$q.Type].Name + "  " + $Bullet + "  " + $q.Marks + " marks  " + $Bullet + "  " + $q.File), "Muted")
+            $clk = Get-ClockText
+            if ($clk -and $W -ge 60) {
+                Write-ConRow ($topParts + @(" ", "Text")) 'Panel' ($W - 1 - $clk.Length - 4)
+                Write-Con "time" 'Dim' 'Panel'; Write-ClockHere 'Panel'
+            } else { Write-ConRow $topParts 'Panel' ($W - 1) }
 
             for ($r = 0; $r -lt $rows; $r++) {
                 $i = $top + $r
@@ -1048,7 +1148,7 @@ function Edit-AnswerFullScreen($q) {
                     } else { $msg = "this question has no picture" }
                 }
                 elseif ($key -eq "F1" -or ($ctrl -and $key -eq "Q")) {
-                    [Console]::ResetColor(); Clear-Host
+                    Hide-Clock; [Console]::ResetColor(); Clear-Host
                     Write-Host (" " + $q.Label + "   " + $q.Title) -ForegroundColor White
                     Write-Host (" " + (Get-QInfo $q)) -ForegroundColor Gray
                     Write-Host ""; Write-Host $q.Text; Write-Host ""
@@ -1132,9 +1232,11 @@ function Edit-AnswerFullScreen($q) {
     } finally {
         if ($Run -and $Run.Runner) { try { $Run.Runner.Kill() } catch { } }      # never leave a student program running
         if ($dirty) { try { Save-AnswerLines $path $L } catch { } }
+        if ($inModeSet) { try { [void][ExamVT.Con]::SetConsoleMode($inH, $oldInMode) } catch { } }
         [Console]::TreatControlCAsInput = $oldCtrlC
         [Console]::ResetColor()
         [Console]::CursorVisible = $true
+        Hide-Clock
         Clear-Host
     }
 }
