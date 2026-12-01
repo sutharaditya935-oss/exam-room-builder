@@ -41,6 +41,89 @@ namespace ExamRoom {
 }
 "@
 }
+# The modern Windows folder picker (the Explorer-style one with an address bar, Quick access and
+# Downloads), opened on top of the window that asked for it.
+if (-not ("ExamUi.FolderPicker" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+namespace ExamUi {
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialogCo { }
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdn, out IntPtr name);
+        void GetAttributes(uint mask, out uint attrs);
+        void Compare(IShellItem psi, uint hint, out int order);
+    }
+    [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileDialog {
+        [PreserveSig] int Show(IntPtr parent);
+        void SetFileTypes(uint count, IntPtr specs);
+        void SetFileTypeIndex(uint index);
+        void GetFileTypeIndex(out uint index);
+        void Advise(IntPtr sink, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint fos);
+        void SetDefaultFolder(IShellItem psi);
+        void SetFolder(IShellItem psi);
+        void GetFolder(out IShellItem psi);
+        void GetCurrentSelection(out IShellItem psi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetFileName(out IntPtr name);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void GetResult(out IShellItem psi);
+    }
+    public static class FolderPicker {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
+        // Returns the chosen folder, or null when cancelled. Throws if the dialog cannot be shown.
+        public static string Pick(IntPtr owner, string title, string startFolder) {
+            IFileDialog dlg = (IFileDialog)new FileOpenDialogCo();
+            try {
+                uint fos; dlg.GetOptions(out fos);
+                dlg.SetOptions(fos | 0x20 | 0x40 | 0x800);   // PICKFOLDERS | FORCEFILESYSTEM | PATHMUSTEXIST
+                if (!string.IsNullOrEmpty(title)) dlg.SetTitle(title);
+                if (!string.IsNullOrEmpty(startFolder) && System.IO.Directory.Exists(startFolder)) {
+                    try {
+                        Guid iid = typeof(IShellItem).GUID; IShellItem start;
+                        SHCreateItemFromParsingName(startFolder, IntPtr.Zero, ref iid, out start);
+                        dlg.SetFolder(start);
+                    } catch { }
+                }
+                int hr = dlg.Show(owner);
+                if (hr == unchecked((int)0x800704C7)) return null;     // cancelled
+                if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+                IShellItem item; dlg.GetResult(out item);
+                IntPtr p; item.GetDisplayName(0x80058000, out p);     // SIGDN_FILESYSPATH
+                try { return Marshal.PtrToStringUni(p); } finally { Marshal.FreeCoTaskMem(p); }
+            } finally { Marshal.ReleaseComObject(dlg); }
+        }
+    }
+}
+"@
+}
+# Ask for a folder. $owner = the WPF window the picker belongs to (it opens on top of it).
+function Select-Folder([string]$title, [string]$startFolder, $owner) {
+    $h = [IntPtr]::Zero
+    if ($owner -and $owner.IsVisible) { $h = (New-Object System.Windows.Interop.WindowInteropHelper $owner).Handle }
+    try { return [ExamUi.FolderPicker]::Pick($h, $title, $startFolder) }
+    catch {
+        # very old / locked-down Windows: the classic folder tree
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = $title; $dlg.ShowNewFolderButton = $true
+        if ($startFolder -and (Test-Path -LiteralPath $startFolder)) { $dlg.SelectedPath = $startFolder }
+        $w = $null
+        if ($h -ne [IntPtr]::Zero) { $w = New-Object System.Windows.Forms.NativeWindow; $w.AssignHandle($h) }
+        try { if ($dlg.ShowDialog($w) -eq [System.Windows.Forms.DialogResult]::OK) { return $dlg.SelectedPath } }
+        finally { if ($w) { $w.ReleaseHandle() } }
+        return $null
+    }
+}
 if (-not (Test-Path -LiteralPath $TemplatePath)) { throw "The room template is missing: $TemplatePath" }
 
 # ---------------- data ----------------
@@ -1496,12 +1579,12 @@ function Generate-Paper {
         Show-FirstMissing $true
         return
     }
-    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = "Choose the folder where the question papers should be saved"
-    if ($script:LastOutDir -and (Test-Path -LiteralPath $script:LastOutDir)) { $dlg.SelectedPath = $script:LastOutDir }
-    elseif ($script:ProjectPath) { $dlg.SelectedPath = Split-Path $script:ProjectPath -Parent }
-    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
-    $out = $dlg.SelectedPath; $script:LastOutDir = $out
+    $start = $null
+    if ($script:LastOutDir -and (Test-Path -LiteralPath $script:LastOutDir)) { $start = $script:LastOutDir }
+    elseif ($script:ProjectPath) { $start = Split-Path $script:ProjectPath -Parent }
+    $out = Select-Folder "Choose the folder where the question papers should be saved" $start $window
+    if (-not $out) { return }
+    $script:LastOutDir = $out
     $existing = @()
     foreach ($f in @($true, $false)) { foreach ($ext in ".docx", ".pdf") { $p = Join-Path $out ((Get-PaperFileStem $f) + $ext); if (Test-Path -LiteralPath $p) { $existing += $p } } }
     if ($existing.Count -gt 0) {
@@ -1532,12 +1615,12 @@ function Generate-Room {
         return
     }
     if (-not (Ensure-ExamKeys)) { return }       # the room seals submissions with this exam's key
-    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = "Choose the folder where the exam room should be created"
-    if ($script:LastOutDir -and (Test-Path -LiteralPath $script:LastOutDir)) { $dlg.SelectedPath = $script:LastOutDir }
-    elseif ($script:ProjectPath) { $dlg.SelectedPath = Split-Path $script:ProjectPath -Parent }
-    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
-    $out = $dlg.SelectedPath; $script:LastOutDir = $out
+    $start = $null
+    if ($script:LastOutDir -and (Test-Path -LiteralPath $script:LastOutDir)) { $start = $script:LastOutDir }
+    elseif ($script:ProjectPath) { $start = Split-Path $script:ProjectPath -Parent }
+    $out = Select-Folder "Choose the folder where the exam room should be created" $start $window
+    if (-not $out) { return }
+    $script:LastOutDir = $out
 
     $safe = (($script:Exam.SubjectCode + " " + $script:Exam.Title) -replace '[^A-Za-z0-9]+', '_').Trim('_')
     if ($safe.Length -gt 50) { $safe = $safe.Substring(0, 50).Trim('_') }
@@ -2184,11 +2267,20 @@ function Show-EvaluateWindow([string]$StartFolder) {
     $script:EvFolder = $null; $script:EvLoading = $false; $script:EvDirty = $false; $script:EvRsa = $null
 
     $evChoose.Add_Click({ Invoke-Safe {
-        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-        $dlg.Description = "Choose the folder that contains the students' *_submission.zip files"
-        if ($script:EvFolder) { $dlg.SelectedPath = $script:EvFolder } elseif ($script:ProjectPath) { $dlg.SelectedPath = Split-Path $script:ProjectPath -Parent }
-        if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
-        Open-EvFolder $dlg.SelectedPath
+        $start = $null
+        if ($script:EvFolder) { $start = $script:EvFolder } elseif ($script:ProjectPath) { $start = Split-Path $script:ProjectPath -Parent }
+        $f = Select-Folder "Choose the folder with the students' sealed .examsub files (or their exam-room folders)" $start $script:EvWin
+        if (-not $f) { return }
+        Open-EvFolder $f
+    } })
+    # a folder (or a sealed file) can also be dragged onto the Evaluate window
+    $ew.AllowDrop = $true
+    $ew.Add_Drop({ param($s, $e) Invoke-Safe {
+        if (-not $e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return }
+        $p = @($e.Data.GetData([System.Windows.DataFormats]::FileDrop))[0]
+        if (-not $p) { return }
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $p = Split-Path $p -Parent }
+        Open-EvFolder $p
     } })
     $evStudents.Add_SelectionChanged({ if ($script:EvLoading) { return }; Invoke-Safe { Show-EvStudent } })
     $evParts.Add_SelectionChanged({ if ($script:EvLoading) { return }; Invoke-Safe { Show-EvPart } })

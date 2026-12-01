@@ -128,7 +128,8 @@ Works on Windows 10/11 as it is - nothing to install.
   Open the exam in Exam Room Builder, click "Evaluate submissions" and
   choose the folder with the students' sealed *.examsub files - they may also be
   inside sub-folders (e.g. you collected the whole student-room folders); the
-  same file collected twice counts once. Type the faculty password once - it
+  same file collected twice counts once. (You can also drag the folder from
+  File Explorer onto the Evaluate window.) Type the faculty password once - it
   unlocks this exam's key. Student rooms that were NOT submitted yet (no sealed
   file) are reported: the student must do S + SUBMIT, or collect it with F. A file that was changed after
   sealing is shown as ERROR (TAMPERED); two files with the same enrollment
