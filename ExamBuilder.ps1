@@ -1601,6 +1601,8 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "  unlock it. Your answers so far are kept.", "",
             "THE MENU",
             "  Type a question NUMBER to read it and write your answer.",
+            "  F5 (inside the editor) compiles and runs your code next to it: errors are marked on",
+            "     their lines (Ctrl+E jumps to the next one), output and input appear on the right.",
             "  R  run one of your answers (optional; needs the compiler installed). It runs right",
             "     here like a normal terminal: type the input when it asks. Ctrl+C stops your program.",
             "  V  view all your answers      S  FINAL submit",

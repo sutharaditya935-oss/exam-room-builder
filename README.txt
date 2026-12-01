@@ -90,6 +90,14 @@ Works on Windows 10/11 as it is - nothing to install.
     back); F2 opens it from inside the editor. This does not count as leaving
     the exam, but switching to any other app while it is open still LOCKS the
     exam. Each time a picture is opened is written in the faculty log.
+  - F5 INSIDE THE EDITOR: compile and run without leaving the code. The screen
+    splits - code on the left, OUTPUT on the right. Compile errors are marked
+    on their lines (red "!" next to the line number), the cursor jumps to the
+    first one and the error text is shown at the bottom when the cursor is on
+    that line; Ctrl+E goes to the next error. A Python or Java crash marks the
+    line it happened on. While the program runs, the student types its input
+    at the bottom of the output pane; Ctrl+C stops it, F6 switches between
+    code and output, F4 hides the output pane. Needs the compiler on that PC.
   - R compiles and runs an answer if the compiler is installed on that PC
     (Java JDK, gcc/g++ for C/C++, Python). The program runs right inside the
     exam window like in a normal terminal: it shows its prompts and the student

@@ -654,6 +654,216 @@ function Push-Undo($undo, $L, [int]$y, [int]$x) {
     if ($undo.Count -gt 300) { $undo.RemoveAt(0) }
 }
 
+# ---------------- run inside the editor (F5): split view, code left / output right ----------------
+# A small background reader streams the program's output (also prompts without a newline) and sends
+# what the student types in the output pane to the program's input. No window of its own is created.
+function Initialize-PaneRunner {
+    if ('ExamRun.Runner' -as [type]) { return $true }
+    try {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System; using System.Diagnostics; using System.IO; using System.Text; using System.Threading;
+namespace ExamRun {
+    public class Runner {
+        private Process p; private readonly StringBuilder buf = new StringBuilder(); private readonly object lk = new object();
+        public string Error = "";
+        public bool Start(string exe, string args, string dir) {
+            ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+            psi.WorkingDirectory = dir; psi.UseShellExecute = false; psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+            try { p = Process.Start(psi); } catch (Exception e) { Error = e.Message; return false; }
+            Pump(p.StandardOutput.BaseStream); Pump(p.StandardError.BaseStream);
+            return true;
+        }
+        private void Pump(Stream s) {
+            Thread t = new Thread(() => {
+                Decoder dec = Encoding.UTF8.GetDecoder(); byte[] b = new byte[4096]; char[] c = new char[8192];
+                try { int n; while ((n = s.Read(b, 0, b.Length)) > 0) { int m = dec.GetChars(b, 0, n, c, 0); lock (lk) { buf.Append(c, 0, m); } } } catch { }
+            });
+            t.IsBackground = true; t.Start();
+        }
+        public string Take() { lock (lk) { if (buf.Length == 0) return ""; string s = buf.ToString(); buf.Clear(); return s; } }
+        public void Send(string text) {
+            try { byte[] bytes = new UTF8Encoding(false).GetBytes(text); Stream bs = p.StandardInput.BaseStream; bs.Write(bytes, 0, bytes.Length); bs.Flush(); } catch { }
+        }
+        public void CloseInput() { try { p.StandardInput.BaseStream.Close(); } catch { } }
+        public bool Exited { get { try { return p == null || p.HasExited; } catch { return true; } } }
+        public int ExitCode { get { try { return p.ExitCode; } catch { return -1; } } }
+        public void Kill() { try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { } }
+    }
+}
+'@
+        return $true
+    } catch { return $false }
+}
+# C/C++: compiled together with the answer so that printf output appears at once (not only at the end)
+$UnbufferedHelper = Join-Path $Room "exam_unbuffered.c"
+function New-PaneState {
+    return @{ Pane = $false; FocusOut = $false; Lines = (New-Object System.Collections.Generic.List[object]); Open = $false
+              Runner = $null; Clock = $null; Log = $null; Exe = $null; Args = ""; Pending = $null; InBuf = ""; Scroll = 0
+              Status = "press F5 to run"; StatusTone = "Dim"; Errors = (New-Object System.Collections.Generic.List[object]); ErrMap = @{}; ErrIdx = -1; JumpLine = 0 }
+}
+# add program output / messages to the pane (text may arrive in pieces, e.g. a prompt without a newline)
+function Add-RunOut($R, [string]$text, [string]$tone = 'Text') {
+    if (-not $text) { return }
+    $text = $text.Replace("`r`n", "`n").Replace("`r", "`n").Replace("`t", "    ")
+    if (-not $R.Open -or $R.Lines.Count -eq 0) { $R.Lines.Add(@{ T = ""; C = $tone }); $R.Open = $true }
+    $parts = $text.Split([char]10)
+    for ($i = 0; $i -lt $parts.Length; $i++) {
+        if ($i -gt 0) { $R.Lines.Add(@{ T = ""; C = $tone }) }
+        $R.Lines[$R.Lines.Count - 1].T += $parts[$i]
+    }
+    if ($text.EndsWith("`n")) { $R.Lines.RemoveAt($R.Lines.Count - 1); $R.Open = $false } else { $R.Open = $true }
+    while ($R.Lines.Count -gt 800) { $R.Lines.RemoveAt(0) }
+    $R.Scroll = 0
+}
+# the pane lines that fit: wrapped to the pane width, newest at the bottom, scrolled by $R.Scroll
+function Get-PaneView($R, [int]$ow, [int]$count) {
+    $vis = New-Object System.Collections.Generic.List[object]
+    $need = $count + $R.Scroll
+    for ($i = $R.Lines.Count - 1; $i -ge 0 -and $vis.Count -lt $need; $i--) {
+        $e = $R.Lines[$i]; $t = [string]$e.T
+        $chunks = New-Object System.Collections.Generic.List[string]
+        if ($t.Length -eq 0) { $chunks.Add("") } else { for ($p = 0; $p -lt $t.Length; $p += $ow) { $chunks.Add($t.Substring($p, [Math]::Min($ow, $t.Length - $p))) } }
+        for ($c = $chunks.Count - 1; $c -ge 0; $c--) { $vis.Insert(0, @{ T = $chunks[$c]; C = $e.C }) }
+    }
+    if ($R.Scroll -gt 0 -and $vis.Count -lt $need) { $R.Scroll = [Math]::Max(0, $vis.Count - $count) }
+    $start = [Math]::Max(0, $vis.Count - $count - $R.Scroll)
+    $out = New-Object System.Collections.Generic.List[object]
+    for ($i = $start; $i -lt [Math]::Min($vis.Count, $start + $count); $i++) { $out.Add($vis[$i]) }
+    return ,$out
+}
+# compiler messages -> @{ Line; Msg } for the answer file (gcc / g++ / javac)
+function Get-CompileErrors([string]$text, $q) {
+    $list = New-Object System.Collections.Generic.List[object]
+    $f = [regex]::Escape($q.File)
+    foreach ($ln in ($text -split "`r?`n")) {
+        $m = [regex]::Match($ln, '(?:^|[\\/])' + $f + ':(\d+):(?:\d+:)?\s*(?:fatal )?error:\s*(.*)$')
+        if ($m.Success) { $list.Add(@{ Line = [int]$m.Groups[1].Value; Msg = $m.Groups[2].Value.Trim() }) }
+    }
+    return ,$list
+}
+# a crash with a line number (Python traceback, Java exception) -> @{ Line; Msg }
+function Get-RuntimeErrors([string]$text, $q) {
+    $list = New-Object System.Collections.Generic.List[object]
+    $f = [regex]::Escape($q.File)
+    $lines = @($text -split "`r?`n" | Where-Object { $_.Trim() })
+    if ($q.Type -eq "python") {
+        $ms = [regex]::Matches($text, 'File "(?:[^"]*[\\/])?' + $f + '", line (\d+)')
+        if ($ms.Count) { $msg = ""; if ($lines.Count) { $msg = $lines[$lines.Count - 1].Trim() }; $list.Add(@{ Line = [int]$ms[$ms.Count - 1].Groups[1].Value; Msg = $msg }) }
+    } elseif ($q.Type -eq "java") {
+        $m = [regex]::Match($text, '\(' + $f + ':(\d+)\)')
+        if ($m.Success) { $msg = ($lines | Where-Object { $_ -match 'Exception|Error' } | Select-Object -First 1); $list.Add(@{ Line = [int]$m.Groups[1].Value; Msg = ([string]$msg).Trim() }) }
+    }
+    return ,$list
+}
+function Set-PaneErrors($R, $list) {
+    $R.Errors = $list; $R.ErrMap = @{}; $R.ErrIdx = -1
+    foreach ($e in $list) { if (-not $R.ErrMap.ContainsKey($e.Line)) { $R.ErrMap[$e.Line] = $e.Msg } }
+    if ($list.Count) { $R.JumpLine = $list[0].Line; $R.ErrIdx = 0 }
+}
+# F5: compile (show the errors on their lines) and start the program in the pane
+function Invoke-PaneBuild($q, $R) {
+    $R.Lines.Clear(); $R.Open = $false; $R.Scroll = 0; $R.Exe = $null
+    Set-PaneErrors $R (New-Object System.Collections.Generic.List[object])
+    $missing = ""
+    switch ($q.Type) {
+        "java" {
+            $javac = Find-Tool @("javac"); $java = Find-Tool @("java")
+            if (-not $javac -or -not $java) { $missing = "a Java JDK (javac)"; break }
+            $cr = Invoke-Program $javac $q.File $AnsDir "" 60; $R.Exe = $java; $R.Args = ("-cp . " + $q.Class)
+        }
+        { $_ -eq "c" -or $_ -eq "cpp" } {
+            if ($q.Type -eq "c") { $cc = Find-Tool @("gcc") } else { $cc = Find-Tool @("g++") }
+            if (-not $cc) { $missing = "a C/C++ compiler (gcc / g++)"; break }
+            if (-not (Test-Path -LiteralPath $UnbufferedHelper)) {
+                [System.IO.File]::WriteAllText($UnbufferedHelper, "#include <stdio.h>`n static void __attribute__((constructor)) exam_room_unbuffered(void) { setvbuf(stdout, NULL, _IONBF, 0); setvbuf(stderr, NULL, _IONBF, 0); }`n", $Utf8NoBom)
+            }
+            $exeName = $q.Id + ".exe"
+            $cr = Invoke-Program $cc ('"' + $q.File + '" "' + $UnbufferedHelper + '" -o "' + $exeName + '"') $AnsDir "" 60
+            $R.Exe = (Join-Path $AnsDir $exeName); $R.Args = ""
+        }
+        "python" {
+            $py = Find-Tool @("py", "python", "python3")
+            if (-not $py) { $missing = "Python"; break }
+            $cr = $null; $R.Exe = $py; $R.Args = ("-u " + $q.File)
+        }
+    }
+    if ($missing) {
+        $R.Exe = $null
+        Add-RunOut $R ("To run this answer the PC needs " + $missing + ".`n") 'Warning'
+        Add-RunOut $R "You can still write and submit your answer without running it.`n" 'Muted'
+        $R.Status = "cannot run here"; $R.StatusTone = "Warning"; return
+    }
+    if ($cr) {
+        $out = ($cr.Out + $cr.Err).Trim()
+        if ($out) {
+            foreach ($ln in ($out -split "`r?`n")) {
+                $tone = 'Muted'; if ($ln -match '\berror\b') { $tone = 'Danger' } elseif ($ln -match '\bwarning\b') { $tone = 'Warning' }
+                Add-RunOut $R ($ln + "`n") $tone
+            }
+        }
+        if ($cr.ExitCode -ne 0) {
+            $R.Exe = $null
+            $errs = Get-CompileErrors $out $q
+            Set-PaneErrors $R $errs
+            if ($errs.Count) { $R.Status = ([string]$errs.Count + " error(s) - Ctrl+E"); $R.StatusTone = "Danger" }
+            else { $R.Status = "compilation failed"; $R.StatusTone = "Danger" }
+            return
+        }
+    }
+    Start-PaneProgram $q $R
+}
+function Start-PaneProgram($q, $R) {
+    if (-not (Initialize-PaneRunner)) { Add-RunOut $R "Running inside the editor is not possible on this PC - use R in the menu instead.`n" 'Warning'; $R.Status = "cannot run here"; $R.StatusTone = "Warning"; return }
+    $oldIn = $null; try { $oldIn = [Console]::InputEncoding; [Console]::InputEncoding = $Utf8NoBom } catch { }
+    $run = New-Object ExamRun.Runner
+    try {
+        $ok = $run.Start($R.Exe, $R.Args, $AnsDir)
+        if (-not $ok) { Start-Sleep -Milliseconds 1500; $run = New-Object ExamRun.Runner; $ok = $run.Start($R.Exe, $R.Args, $AnsDir) }
+    } finally { if ($oldIn) { try { [Console]::InputEncoding = $oldIn } catch { } } }
+    if (-not $ok) {
+        Add-RunOut $R ("Your program could not be started on this PC (" + $run.Error + ").`n") 'Warning'
+        Add-RunOut $R "This is a Windows restriction, not a mistake in your answer.`n" 'Muted'
+        $R.Status = "could not start"; $R.StatusTone = "Warning"; return
+    }
+    Add-RunOut $R ("--- running " + $q.File + " ---`n") 'Dim'
+    $R.Runner = $run; $R.Clock = [System.Diagnostics.Stopwatch]::StartNew(); $R.Log = New-Object System.Text.StringBuilder
+    $R.FocusOut = $true; $R.InBuf = ""
+    $R.Status = "running"; $R.StatusTone = "Success"
+}
+function Stop-PaneProgram($R, [string]$why) {
+    if (-not $R.Runner) { return }
+    $R.Runner.Kill(); Start-Sleep -Milliseconds 80
+    $t = $R.Runner.Take(); if ($t) { Add-RunOut $R $t 'Text' }
+    if ($R.Open) { Add-RunOut $R "`n" }
+    Add-RunOut $R ("--- " + $why + " ---`n") 'Warning'
+    $R.Runner = $null; $R.FocusOut = $false; $R.Status = $why; $R.StatusTone = "Warning"
+}
+# called while waiting for keys: new output, program finished, time limit. Returns $true to redraw.
+function Update-PaneProgram($q, $R) {
+    if (-not $R.Runner) { return $false }
+    $changed = $false
+    $t = $R.Runner.Take(); if ($t) { Add-RunOut $R $t 'Text'; [void]$R.Log.Append($t); $changed = $true }
+    if ($R.Runner.Exited) {
+        Start-Sleep -Milliseconds 80
+        $t = $R.Runner.Take(); if ($t) { Add-RunOut $R $t 'Text'; [void]$R.Log.Append($t) }
+        if ($R.Open) { Add-RunOut $R "`n" }
+        $code = $R.Runner.ExitCode; $secs = [Math]::Round($R.Clock.Elapsed.TotalSeconds, 1)
+        $R.Runner = $null; $R.FocusOut = $false
+        if ($code -eq 0) { Add-RunOut $R ("--- finished in " + $secs + " s ---`n") 'Success'; $R.Status = "finished"; $R.StatusTone = "Success" }
+        else {
+            Add-RunOut $R ("--- ended with exit code " + $code + " (runtime error?) ---`n") 'Warning'
+            $errs = Get-RuntimeErrors $R.Log.ToString() $q
+            Set-PaneErrors $R $errs
+            if ($errs.Count) { $R.Status = ("runtime error on line " + $errs[0].Line); $R.StatusTone = "Danger" } else { $R.Status = "runtime error"; $R.StatusTone = "Warning" }
+        }
+        return $true
+    }
+    if ($R.Clock.Elapsed.TotalSeconds -ge $RunLimitSec) { Stop-PaneProgram $R ("stopped after " + ($RunLimitSec / 60) + " minutes"); return $true }
+    return $changed
+}
+
 function Edit-AnswerFullScreen($q) {
     $path = AnswerPath $q
     $L = New-Object System.Collections.Generic.List[string]
@@ -665,6 +875,8 @@ function Edit-AnswerFullScreen($q) {
     $dirty = $false; $lastEdit = [DateTime]::Now; $lastOp = ""; $msg = ""
     $lastW = 0; $lastH = 0
     $isPy = ($q.Type -eq "python")
+    $isCode = ($q.Type -ne "text")
+    $Run = New-PaneState                                  # the run pane (F5): output, errors, running program
     $oldCtrlC = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true          # Ctrl+C / Ctrl+S etc. come to the editor
     try {
@@ -673,10 +885,17 @@ function Edit-AnswerFullScreen($q) {
             $W = [Console]::WindowWidth; $H = [Console]::WindowHeight
             if ($W -ne $lastW -or $H -ne $lastH) { [Console]::ResetColor(); Clear-Host; $lastW = $W; $lastH = $H }
             $rows = [Math]::Max(1, $H - 3)
-            $gw = 6; $tw = [Math]::Max(10, $W - $gw - 1)
+            # split view: code on the left, the output pane on the right
+            $paneOn = $Run.Pane; $edW = $W - 1; $ow = 0
+            if ($paneOn) { $edW = [Math]::Max(34, [int][Math]::Floor(($W - 1) * 0.56)); $ow = ($W - 1) - $edW - 1; if ($ow -lt 16) { $paneOn = $false; $edW = $W - 1; $ow = 0 } }
+            $inputRow = ($paneOn -and $null -ne $Run.Runner)
+            $pv = $null
+            if ($paneOn) { $pv = Get-PaneView $Run $ow ([Math]::Max(1, $rows - 1 - [int]$inputRow)) }
+            $gw = 6; $tw = [Math]::Max(10, $edW - $gw)
             if ($cy -lt $top) { $top = $cy }
             if ($cy -ge $top + $rows) { $top = $cy - $rows + 1 }
             if ($cx -lt $left) { $left = $cx }
+            if ($cx -lt $tw - 1) { $left = 0 }              # scroll back once the cursor fits again
             if ($cx -ge $left + $tw) { $left = $cx - $tw + 1 }
             [Console]::CursorVisible = $false
 
@@ -689,7 +908,8 @@ function Edit-AnswerFullScreen($q) {
                 $i = $top + $r
                 [Console]::SetCursorPosition(0, $r + 1)
                 if ($i -lt $L.Count) {
-                    if ($i -eq $cy) { Write-Con ("{0,4}  " -f ($i + 1)) 'Accent' } else { Write-Con ("{0,4}  " -f ($i + 1)) 'Dim' }
+                    if ($Run.ErrMap.ContainsKey($i + 1)) { Write-Con ("{0,4}! " -f ($i + 1)) 'Danger' $(if ($i -eq $cy) { 'DangerBg' } else { '' }) $true }   # a line with an error
+                    elseif ($i -eq $cy) { Write-Con ("{0,4}  " -f ($i + 1)) 'Accent' } else { Write-Con ("{0,4}  " -f ($i + 1)) 'Dim' }
                     $t = $L[$i]
                     if ($left -lt $t.Length) { $t = $t.Substring($left) } else { $t = "" }
                     Write-Con (Fit-Text $t $tw) 'Text'
@@ -697,32 +917,64 @@ function Edit-AnswerFullScreen($q) {
                     Write-Con "    ~ " 'Rule'
                     [Console]::Write((" " * $tw))
                 }
+                if ($paneOn) {
+                    Write-Con ([string][char]0x2502) 'Rule'
+                    if ($r -eq 0) {
+                        # pane title: what is happening and where the keyboard goes
+                        if ($Run.Runner) {
+                            if ($Run.FocusOut) { $hint = "type below  " + $Bullet + "  Ctrl+C stop  " + $Bullet + "  F6 code" }
+                            else { $hint = "F6 to type input  " + $Bullet + "  Ctrl+C stop" }
+                            Write-ConRow @(" OUTPUT  ", "Text!", "running  ", "Success!", $hint, "Muted") 'Panel' $ow
+                        } elseif ($Run.FocusOut) {
+                            Write-ConRow @(" OUTPUT  ", "Text!", ($Run.Status + "  "), ($Run.StatusTone + "!"), ("Up/Down scroll  " + $Bullet + "  Esc code"), "Muted") 'Panel' $ow
+                        } else {
+                            Write-ConRow @(" OUTPUT  ", "Text!", ($Run.Status + "  "), ($Run.StatusTone + "!"), ("F5 again  " + $Bullet + "  F4 hide"), "Dim") 'Panel' $ow
+                        }
+                    } elseif ($inputRow -and $r -eq $rows - 1) {
+                        $ib = $Run.InBuf; if ($ib.Length -gt $ow - 3) { $ib = $ib.Substring($ib.Length - ($ow - 3)) }
+                        Write-ConRow @(" > ", $(if ($Run.FocusOut) { "Accent!" } else { "Dim" }), $ib, "Text") 'Chip' $ow
+                    } else {
+                        $vi = $r - 1
+                        if ($vi -lt $pv.Count) { Write-Con (Fit-Text (" " + $pv[$vi].T) $ow) $pv[$vi].C } else { [Console]::Write((" " * $ow)) }
+                    }
+                }
             }
 
             # status bar: position, size, save state (mint when saved, amber while unsaved) and messages
             if ($dirty) { $saveInfo = "modified - autosaving"; $saveTone = "Warning" } else { $saveInfo = "saved"; $saveTone = "Success" }
             $sp = @(("  Ln " + ($cy + 1) + ", Col " + ($cx + 1) + "  " + $Bullet + "  " + $L.Count + $(if ($L.Count -eq 1) { " line  " } else { " lines  " }) + $Bullet + "  "), "Muted", $saveInfo, $saveTone)
+            if ($Run.Errors.Count) { $sp += @(("  " + $Bullet + "  "), "Muted", ([string]$Run.Errors.Count + " error(s)"), "Danger!") }
             if ($msg) { $sp += @(("  " + $Bullet + "  " + $msg), "Text"); $msg = "" }
+            elseif ($Run.ErrMap.ContainsKey($cy + 1)) { $sp += @(("  " + $Bullet + "  line " + ($cy + 1) + ": "), "Danger!", [string]$Run.ErrMap[$cy + 1], "Danger") }   # the error of THIS line
             [Console]::SetCursorPosition(0, $H - 2)
             Write-ConRow $sp 'Panel' ($W - 1)
             [Console]::SetCursorPosition(0, $H - 1)
-            if ($q.Image) { $hp = @("  F2", "Accent!", " picture   ", "Dim", "F1", "Accent!", " question   ", "Dim") } else { $hp = @("  F1", "Accent!", " question   ", "Dim") }
-            $hp += @("Ctrl+S", "Muted!", " save   ", "Dim", "Ctrl+Z", "Muted!", " undo   ", "Dim", "Ctrl+K", "Muted!", " delete line   ", "Dim", "Tab", "Muted!", " indent   ", "Dim", "Esc", "Muted!", " back to the menu", "Dim")
+            $hp = @()
+            if ($isCode) { $hp += @("  F5", "Accent!", " run   ", "Dim", "Ctrl+E", "Accent!", " next error   ", "Dim"); if ($Run.Pane) { $hp += @("F6", "Accent!", " code/output   ", "Dim") } }
+            if ($q.Image) { $hp += @("  F2", "Accent!", " picture   ", "Dim") }
+            $hp += @("  F1", "Accent!", " question   ", "Dim", "Esc", "Muted!", " menu   ", "Dim", "Ctrl+S", "Muted!", " save   ", "Dim", "Ctrl+Z", "Muted!", " undo   ", "Dim", "Ctrl+K", "Muted!", " delete line   ", "Dim", "Tab", "Muted!", " indent", "Dim")
             Write-ConRow $hp '' ($W - 1)
 
-            [Console]::SetCursorPosition([Math]::Min($W - 1, $gw + $cx - $left), $cy - $top + 1)
+            if ($inputRow -and $Run.FocusOut) { [Console]::SetCursorPosition([Math]::Min($W - 1, $edW + 1 + 3 + [Math]::Min($Run.InBuf.Length, $ow - 3)), $rows) }
+            else { [Console]::SetCursorPosition([Math]::Min($W - 1, $gw + $cx - $left), $cy - $top + 1) }
             [Console]::CursorVisible = $true
 
-            # ============ wait for keys (autosave when the student pauses) ============
-            $saved = $false
+            # ============ wait for keys (autosave when the student pauses; program output arrives) ============
+            $saved = $false; $redraw = $false
             while (-not [Console]::KeyAvailable) {
                 Assert-NoViolation                 # leaves the editor (answer is saved in 'finally') -> lock screen
+                if ($Run.Pending -eq "build") { $Run.Pending = $null; Invoke-PaneBuild $q $Run; $redraw = $true; break }
+                if (Update-PaneProgram $q $Run) { $redraw = $true; break }
                 if ($dirty -and ([DateTime]::Now - $lastEdit).TotalMilliseconds -ge 800) {
                     Save-AnswerLines $path $L; $dirty = $false; $saved = $true; break
                 }
                 Start-Sleep -Milliseconds 30
             }
-            if ($saved) { continue }      # redraw the status bar
+            if ($Run.JumpLine -gt 0) {                # go to the (first) line with an error
+                $cy = [Math]::Min($L.Count - 1, $Run.JumpLine - 1); $cx = ([regex]::Match($L[$cy], '^ *')).Value.Length; $wantX = $cx
+                $Run.JumpLine = 0
+            }
+            if ($saved -or $redraw) { continue }      # redraw
 
             # ============ handle every waiting key (fast for pasted text) ============
             $exit = $false
@@ -735,7 +987,48 @@ function Edit-AnswerFullScreen($q) {
                 $line = $L[$cy]
                 $op   = "nav"
 
-                if ($key -eq "Escape") { $exit = $true; break }
+                # ---- the keyboard is in the output pane: typing goes to the running program ----
+                if ($Run.Runner -and $Run.FocusOut) {
+                    if ($key -eq "Enter") { $s = $Run.InBuf; $Run.InBuf = ""; Add-RunOut $Run ($s + "`n") 'Accent'; [void]$Run.Log.Append($s + "`n"); $Run.Runner.Send($s + "`n") }
+                    elseif ($key -eq "Backspace") { if ($Run.InBuf.Length) { $Run.InBuf = $Run.InBuf.Substring(0, $Run.InBuf.Length - 1) } }
+                    elseif (($ctrl -and $key -eq "C") -or $key -eq "Escape") { Stop-PaneProgram $Run "stopped" }
+                    elseif ($ctrl -and $key -eq "Z") { $Run.Runner.CloseInput(); Add-RunOut $Run "[end of input]`n" 'Dim' }
+                    elseif ($key -eq "F6") { $Run.FocusOut = $false }
+                    elseif ($key -eq "F5") { Stop-PaneProgram $Run "stopped"; $Run.Pending = "build" }
+                    elseif ($ch -ne [char]0 -and -not [char]::IsControl($ch)) { $Run.InBuf += $ch }
+                    continue
+                }
+                # ---- output pane focused while nothing runs: scroll it; any other key goes back to the code ----
+                if ($Run.FocusOut) {
+                    if ($key -eq "UpArrow") { $Run.Scroll++; continue }
+                    elseif ($key -eq "DownArrow") { $Run.Scroll = [Math]::Max(0, $Run.Scroll - 1); continue }
+                    elseif ($key -eq "PageUp") { $Run.Scroll += [Math]::Max(1, $rows - 3); continue }
+                    elseif ($key -eq "PageDown") { $Run.Scroll = [Math]::Max(0, $Run.Scroll - [Math]::Max(1, $rows - 3)); continue }
+                    elseif ($key -eq "Escape" -or $key -eq "F6") { $Run.FocusOut = $false; continue }
+                    else { $Run.FocusOut = $false }
+                }
+
+                if ($key -eq "F5") {
+                    if (-not $isCode) { $msg = "this is a theory question - there is nothing to run" }
+                    else {
+                        if ($dirty) { Save-AnswerLines $path $L; $dirty = $false }
+                        if ($Run.Runner) { Stop-PaneProgram $Run "stopped" }
+                        $Run.Pane = $true; $Run.Lines.Clear(); $Run.Open = $false
+                        Add-RunOut $Run ("Compiling and running " + $q.File + " ...`n") 'Muted'
+                        $Run.Status = "building"; $Run.StatusTone = "Muted"; $Run.Pending = "build"    # done right after this redraw
+                    }
+                }
+                elseif ($key -eq "F4") { if ($Run.Runner) { $msg = "your program is running - Ctrl+C stops it" } else { $Run.Pane = -not $Run.Pane; $Run.FocusOut = $false } }
+                elseif ($key -eq "F6") { if ($Run.Pane) { $Run.FocusOut = $true } elseif ($isCode) { $msg = "press F5 to run your code" } }
+                elseif ($ctrl -and $key -eq "E") {
+                    if ($Run.Errors.Count) {
+                        $Run.ErrIdx = ($Run.ErrIdx + 1) % $Run.Errors.Count; $er = $Run.Errors[$Run.ErrIdx]
+                        $cy = [Math]::Min($L.Count - 1, [Math]::Max(0, $er.Line - 1)); $cx = ([regex]::Match($L[$cy], '^ *')).Value.Length
+                        $msg = ("error " + ($Run.ErrIdx + 1) + " of " + $Run.Errors.Count + "  -  line " + $er.Line + ": " + $er.Msg)
+                    } elseif ($isCode) { $msg = "no errors marked - press F5 to compile and run" }
+                }
+                elseif ($ctrl -and $key -eq "C") { if ($Run.Runner) { Stop-PaneProgram $Run "stopped" } }
+                elseif ($key -eq "Escape") { $exit = $true; break }
                 elseif ($key -eq "LeftArrow")  { if ($cx -gt 0) { $cx-- } elseif ($cy -gt 0) { $cy--; $cx = $L[$cy].Length } }
                 elseif ($key -eq "RightArrow") { if ($cx -lt $line.Length) { $cx++ } elseif ($cy -lt $L.Count - 1) { $cy++; $cx = 0 } }
                 elseif ($key -eq "UpArrow")    { if ($cy -gt 0) { $cy-- }; $cx = [Math]::Min($wantX, $L[$cy].Length) }
@@ -837,6 +1130,7 @@ function Edit-AnswerFullScreen($q) {
             if ($exit) { return }
         }
     } finally {
+        if ($Run -and $Run.Runner) { try { $Run.Runner.Kill() } catch { } }      # never leave a student program running
         if ($dirty) { try { Save-AnswerLines $path $L } catch { } }
         [Console]::TreatControlCAsInput = $oldCtrlC
         [Console]::ResetColor()
