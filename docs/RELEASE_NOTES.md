@@ -1,0 +1,34 @@
+**Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
+lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
+
+## Downloads
+
+| File | What it is |
+|---|---|
+| `Exam.Room.Builder.exe` | The whole app in one file. Double-click to start. |
+| `ExamRoom_Software.zip` | The same app as plain scripts. Extract it and double-click `Exam Room Builder.bat` (use this if Windows blocks the `.exe`). |
+
+**This first release is not code-signed yet.** Windows SmartScreen or Smart App Control may warn about or
+block the `.exe` until signed releases are available; the `.zip` works in the meantime. If you downloaded
+the zip: right-click it > Properties > tick **Unblock** > OK, then extract it.
+
+## What it does
+
+- Exam editor: main questions with sub-parts, marks, CO and Bloom level, theory / Java / C / C++ / Python
+  answers, starter code, hidden test cases, optional pictures.
+- Question paper: faculty and student versions as Word `.docx` and PDF.
+- Exam room: full-screen editor, run code with F5 (errors marked on their lines), leaving / closing the
+  window locks the exam, sealed encrypted submission with a receipt code, the room removes itself.
+- Evaluation: runs the hidden tests, suggests marks, detects tampered / duplicate submissions, one class
+  marks sheet (CSV).
+
+Try it: open `Samples/ComputerNetworks_Sample.exam.json` (password `demo@1234`). Full guide: `README.txt`.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org) (once approved). See the
+[code signing policy](https://github.com/sutharaditya935-oss/exam-room-builder/blob/main/CODE_SIGNING_POLICY.md).
+
+Privacy: this program will not transfer any information to other networked systems unless specifically
+requested by the user or the person installing or operating it.

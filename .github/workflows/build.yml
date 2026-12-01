@@ -29,6 +29,9 @@ jobs:
   build:
     needs: test
     runs-on: windows-2022
+    permissions:
+      contents: write    # only used on a version tag: create the GitHub release
+      actions: read
     steps:
       - uses: actions/checkout@v7
 
@@ -71,3 +74,22 @@ jobs:
         with:
           name: ExamRoomBuilder-signed
           path: signed/
+
+      # A version tag (v0.1.0, v1.0.0 ...) publishes a GitHub release: the .exe (the signed one when
+      # signing is switched on) and the same app as plain scripts in a zip.
+      - name: Create the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = "dist\Exam Room Builder.exe"
+          if (Test-Path "signed\Exam Room Builder.exe") { $exe = "signed\Exam Room Builder.exe" }
+          $stage = "release\ExamRoom_Software"
+          New-Item -ItemType Directory "$stage\RoomTemplate", "$stage\Samples" -Force | Out-Null
+          Copy-Item "Exam Room Builder.bat", "ExamBuilder.ps1", "README.txt", "LICENSE" $stage
+          Copy-Item "RoomTemplate\ExamRoom.ps1" "$stage\RoomTemplate"
+          Copy-Item "Samples\*.exam.json" "$stage\Samples"
+          Compress-Archive -Path $stage -DestinationPath "release\ExamRoom_Software.zip"
+          gh release create $env:GITHUB_REF_NAME $exe "release\ExamRoom_Software.zip" --title "Exam Room Builder $env:GITHUB_REF_NAME" --notes-file docs\RELEASE_NOTES.md
+          if ($LASTEXITCODE -ne 0) { throw "creating the release failed" }
