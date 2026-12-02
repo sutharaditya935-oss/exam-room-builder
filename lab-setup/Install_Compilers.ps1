@@ -1,0 +1,162 @@
+param([switch]$Check, [switch]$Verify, [switch]$Force)
+# Offline setup of a lab PC for Exam Room Builder: Python 3.13, Java JDK 21 (Eclipse Temurin), GCC/G++ (WinLibs).
+# Run "Install_Compilers.bat" (it asks for administrator rights). No internet needed.
+# What is already installed and usable is SKIPPED (its version is shown); only what is missing is installed.
+#   -Check  : change nothing - only verify the installers and test the C/C++ compiler from a temporary folder.
+#   -Verify : change nothing - only show whether py, javac, java, gcc and g++ are installed and working.
+#   -Force  : install all three even if they are already there.
+$ErrorActionPreference = "Stop"
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$inst = Join-Path $here "installers"
+$files = [ordered]@{
+    Python = @{ File = "python-3.13.17-amd64.exe"; Sha = "5DA012101BA2E17113A9A1CD901E9CE1441086F2B7ECB5DE06EC94163899A190" }
+    Java   = @{ File = "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi"; Sha = "24742E4539F122F0427E33B195C96C93A5369DA1F5DA95F642825CE3813FF815" }
+    GCC    = @{ File = "winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip"; Sha = "3C69305081E4A647144339A936244FCF7D3D9E558319E1AD7BE2CD2886D4B6A1" }
+}
+function Say([string]$t, [string]$c = "Gray") { Write-Host $t -ForegroundColor $c }
+$bad = 0
+Say ""; Say "  Exam Room Builder - lab PC setup (Python, Java JDK, GCC/G++)" "Cyan"; Say ""
+
+# What a NEW window will find. Versions are read through cmd: some tools (java -version) print to the error
+# channel, which Windows PowerShell would otherwise treat as an error.
+function Show-Tools {
+    $ErrorActionPreference = "Continue"
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    $missing = 0
+    Say "  Check:" "Cyan"
+    foreach ($t in @(@("py", "--version"), @("javac", "-version"), @("java", "-version"), @("gcc", "--version"), @("g++", "--version"))) {
+        $cmd = Get-Command $t[0] -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1
+        if ($cmd) {
+            $v = [string](cmd /c ('"' + $cmd.Source + '" ' + $t[1] + ' 2>&1') | Select-Object -First 1)
+            Say ("  OK       " + $t[0].PadRight(6) + " " + $v.Trim()) "Green"
+        } else { Say ("  MISSING  " + $t[0]) "Red"; $missing++ }
+    }
+    return $missing
+}
+# A tool the exam room would use: found on the PATH (not the Microsoft Store placeholder). Returns @{ Path; Version } or $null.
+function Get-Tool([string]$name, [string]$verArg) {
+    $ErrorActionPreference = "Continue"
+    $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1
+    if (-not $cmd) { return $null }
+    $v = [string](cmd /c ('"' + $cmd.Source + '" ' + $verArg + ' 2>&1') | Select-Object -First 1)
+    return @{ Path = $cmd.Source; Version = $v.Trim() }
+}
+# What is already on this PC and good enough for the exam room -> that part is skipped.
+#   Python: Python 3 (py launcher or python)   Java: the JDK (javac, not only java)   C/C++: both gcc and g++
+function Get-Existing {
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    if ($env:EXAMSETUP_TEST_PATH) { $env:Path = $env:EXAMSETUP_TEST_PATH }     # tests only: pretend this is the PATH
+    $r = @{ Python = $null; Java = $null; GCC = $null }
+    foreach ($n in "py", "python", "python3") {
+        $t = Get-Tool $n "--version"
+        if ($t -and $t.Version -match '^Python 3\.') { $r.Python = $t.Version + "   (" + $t.Path + ")"; break }
+    }
+    $jc = Get-Tool "javac" "-version"
+    if ($jc -and $jc.Version -match '^javac \d') { $r.Java = $jc.Version + "   (" + $jc.Path + ")" }
+    $gc = Get-Tool "gcc" "--version"; $gp = Get-Tool "g++" "--version"
+    if ($gc -and $gp -and $gc.Version -match 'gcc' -and $gp.Version -match 'g\+\+') { $r.GCC = $gc.Version + "  /  g++ too   (" + (Split-Path $gc.Path) + ")" }
+    return $r
+}
+
+if ($Verify) {
+    $m = Show-Tools
+    Say ""
+    if ($m) { Say "  Some tools are missing - run Install_Compilers.bat." "Red"; exit 1 }
+    Say "  Everything is installed. Students can run their code in the exam room (F5 / R)." "Green"; exit 0
+}
+
+if (-not [Environment]::Is64BitOperatingSystem) { Say "  This PC runs 32-bit Windows - these installers need 64-bit Windows 10 or 11." "Red"; exit 1 }
+
+# 1) the installers that will be used are complete and genuine (official SHA-256 fingerprints)
+function Test-Installers([string[]]$keys) {
+    $n = 0
+    foreach ($k in $keys) {
+        $p = Join-Path $inst $files[$k].File
+        if (-not (Test-Path -LiteralPath $p)) { Say ("  MISSING  installer " + $files[$k].File) "Red"; $n++; continue }
+        $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash
+        if ($h -ne $files[$k].Sha) { Say ("  DAMAGED  installer " + $files[$k].File + " (fingerprint does not match - copy it again)") "Red"; $n++ }
+        else { Say ("  OK       installer " + $files[$k].File) "Green" }
+    }
+    return $n
+}
+
+if ($Check) {
+    if ((Test-Installers @($files.Keys))) { Say ""; Say "  Fix the files above first." "Red"; exit 1 }
+    # test the C/C++ compiler without installing anything: unpack to a temporary folder and compile a program
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $tmp = Join-Path $env:TEMP ("gcc_check_" + [guid]::NewGuid().ToString("N")); New-Item -ItemType Directory $tmp | Out-Null
+    try {
+        Say "  (check) unpacking GCC to a temporary folder ..." "Gray"
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $inst $files.GCC.File), $tmp)
+        $gcc = Join-Path $tmp "mingw64\bin\gcc.exe"; $gpp = Join-Path $tmp "mingw64\bin\g++.exe"
+        $env:Path = (Join-Path $tmp "mingw64\bin") + ";" + $env:Path       # as after the real install: GCC's folder is on the PATH (C++ needs its runtime files)
+        [IO.File]::WriteAllText("$tmp\t.c", "#include <stdio.h>`nint main(void){ int a,b; scanf(""%d %d"",&a,&b); printf(""%d\n"",a+b); return 0; }`n")
+        [IO.File]::WriteAllText("$tmp\t.cpp", "#include <iostream>`nint main(){ int a,b; std::cin>>a>>b; std::cout<<a*b<<std::endl; }`n")
+        cmd /c ('"' + $gcc + '" "' + $tmp + '\t.c" -o "' + $tmp + '\tc.exe" 2>&1') | Out-Null
+        cmd /c ('"' + $gpp + '" "' + $tmp + '\t.cpp" -o "' + $tmp + '\tcpp.exe" 2>&1') | Out-Null
+        [IO.File]::WriteAllText("$tmp\in.txt", "3 4`r`n")
+        $c = (cmd /c ('"' + $tmp + '\tc.exe" < "' + $tmp + '\in.txt"')); $cp = (cmd /c ('"' + $tmp + '\tcpp.exe" < "' + $tmp + '\in.txt"'))
+        Say ("  (check) " + [string](cmd /c ('"' + $gcc + '" --version 2>&1') | Select-Object -First 1)) "Gray"
+        if ("$c".Trim() -eq "7" -and "$cp".Trim() -eq "12") { Say "  (check) C and C++ programs compile and run: OK" "Green" } else { Say ("  (check) compiler test FAILED (C gave '" + $c + "', C++ gave '" + $cp + "')") "Red"; exit 1 }
+    } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    $sigP = (Get-AuthenticodeSignature (Join-Path $inst $files.Python.File)); $sigJ = (Get-AuthenticodeSignature (Join-Path $inst $files.Java.File))
+    Say ("  (check) Python installer signed by: " + $sigP.SignerCertificate.Subject.Split(",")[0] + "  [" + $sigP.Status + "]") "Gray"
+    Say ("  (check) Java installer signed by:   " + $sigJ.SignerCertificate.Subject.Split(",")[0] + "  [" + $sigJ.Status + "]") "Gray"
+    Say ""; Say "  Check finished - nothing was installed." "Cyan"; exit 0
+}
+
+# 2) what is already installed: skipped, its version shown
+$have = Get-Existing
+Say ""; Say "  Already on this PC:" "Cyan"
+$labels = [ordered]@{ Python = "Python"; Java = "Java JDK"; GCC = "GCC / G++" }
+foreach ($k in $labels.Keys) {
+    if ($have[$k] -and -not $Force) { Say ("  SKIP     " + $labels[$k].PadRight(10) + " already installed: " + $have[$k]) "Yellow" }
+    elseif ($have[$k]) { Say ("  FOUND    " + $labels[$k].PadRight(10) + " " + $have[$k] + "  - installing anyway (-Force)") "Gray" }
+    else { Say ("  MISSING  " + $labels[$k].PadRight(10) + " will be installed") "Gray" }
+}
+$todo = @($labels.Keys | Where-Object { $Force -or -not $have[$_] })
+if ($todo.Count -eq 0) { Say ""; Say "  Nothing to install - everything is already here." "Green"; Say ""; [void](Show-Tools); exit 0 }
+Say ""
+if ((Test-Installers $todo)) { Say ""; Say "  Fix the files above first. Nothing was installed." "Red"; exit 1 }
+
+# 3) administrator rights are needed (installs for all users, changes the system PATH)
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { Say ""; Say "  Please run Install_Compilers.bat (it asks for administrator rights)." "Red"; exit 1 }
+
+# 4) Python (all users, adds itself to PATH, py launcher)
+if ($todo -contains "Python") {
+    Say ""; Say "  Installing Python 3.13 ..." "Cyan"
+    $p = Start-Process (Join-Path $inst $files.Python.File) -ArgumentList "/quiet InstallAllUsers=1 PrependPath=1 Include_launcher=1 InstallLauncherAllUsers=1 Include_test=0" -Wait -PassThru
+    if ($p.ExitCode -in 0, 1638, 3010) { Say "  Python: done" "Green" } else { Say ("  Python: installer ended with code " + $p.ExitCode) "Red"; $bad++ }
+}
+
+# 5) Java JDK 21 (all features: adds java/javac to PATH and sets JAVA_HOME)
+if ($todo -contains "Java") {
+    Say "  Installing Java JDK 21 ..." "Cyan"
+    $p = Start-Process "msiexec.exe" -ArgumentList ('/i "' + (Join-Path $inst $files.Java.File) + '" ADDLOCAL=ALL /qn /norestart') -Wait -PassThru
+    if ($p.ExitCode -in 0, 1638, 3010) { Say "  Java: done" "Green" } else { Say ("  Java: installer ended with code " + $p.ExitCode) "Red"; $bad++ }
+}
+
+# 6) GCC / G++ (unpacked to Program Files\WinLibs, its bin folder added to the system PATH)
+if ($todo -contains "GCC") {
+Say "  Installing GCC / G++ (unpacking, about a minute) ..." "Cyan"
+try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $dest = Join-Path $env:ProgramFiles "WinLibs"
+    if (Test-Path -LiteralPath (Join-Path $dest "mingw64")) { Remove-Item -LiteralPath (Join-Path $dest "mingw64") -Recurse -Force }
+    New-Item -ItemType Directory -Force $dest | Out-Null
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $inst $files.GCC.File), $dest)
+    $bin = Join-Path $dest "mingw64\bin"
+    $mp = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    if (($mp -split ";") -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", ($mp.TrimEnd(";") + ";" + $bin), "Machine") }
+    Say "  GCC / G++: done" "Green"
+} catch { Say ("  GCC / G++: " + $_.Exception.Message) "Red"; $bad++ }
+}
+
+# 7) check: what a NEW window will find
+Say ""
+$bad += (Show-Tools)
+Say ""
+if ($bad) { Say "  Some parts did not install - see the red lines above." "Red"; exit 1 }
+Say "  All done. Students can now run their code in the exam room (F5 / R)." "Green"
+exit 0

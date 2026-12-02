@@ -31,7 +31,8 @@ locked-down exam room on lab PCs, and evaluate the sealed submissions** - withou
 
 - Windows 10 or Windows 11 (Windows PowerShell 5.1 and .NET Framework 4.5+ are built in)
 - Microsoft Word - only for the PDF question papers (`.docx` works without it)
-- Java JDK / gcc / Python - only to run tests on programming answers
+- Java JDK / gcc / Python - only to run programming answers. For lab PCs, [`lab-setup/`](lab-setup/README.txt) is an
+  offline installer that installs Python, Java JDK and GCC/G++ for all users and skips what a PC already has.
 
 ## Quick start
 

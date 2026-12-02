@@ -17,3 +17,6 @@ marks_*.json
 *_marks.csv
 *Question Paper*.docx
 *Question Paper*.pdf
+
+# lab PC setup: the big installers are downloaded, not stored in the repository
+lab-setup/installers/
