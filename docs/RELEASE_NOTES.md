@@ -1,7 +1,15 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.5
+## What's new in v0.1.6
+
+- **Lab PC setup tool** (`lab-setup` folder, also inside `ExamRoom_Software.zip`): an offline installer for
+  Python 3.13, Java JDK 21 and GCC/G++ for all users. What a PC already has is **skipped and its version shown**
+  (Python 3, a JDK with `javac`, both `gcc` and `g++`); only what is missing is installed. Every installer is
+  checked against its official SHA-256 fingerprint. `Check_Compilers.bat` only checks a PC. The installers are
+  not in the zip - `lab-setup/README.txt` lists the official download links.
+
+## v0.1.5
 
 - **Windows 10 and 11:** `Start_Exam.bat` opens the exam room in the classic console window that every
   Windows 10 and 11 PC has, with a fallback to plain PowerShell (also safe for folder names with brackets).

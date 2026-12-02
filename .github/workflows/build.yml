@@ -90,6 +90,9 @@ jobs:
           Copy-Item "Exam Room Builder.bat", "ExamBuilder.ps1", "README.txt", "LICENSE" $stage
           Copy-Item "RoomTemplate\ExamRoom.ps1" "$stage\RoomTemplate"
           Copy-Item "Samples\*.exam.json" "$stage\Samples"
+          # the offline lab-PC setup tool (scripts only - the installers are downloaded separately)
+          New-Item -ItemType Directory "$stage\lab-setup" -Force | Out-Null
+          Copy-Item "lab-setup\Install_Compilers.bat", "lab-setup\Install_Compilers.ps1", "lab-setup\Check_Compilers.bat", "lab-setup\README.txt" "$stage\lab-setup"
           Compress-Archive -Path $stage -DestinationPath "release\ExamRoom_Software.zip"
           gh release create $env:GITHUB_REF_NAME $exe "release\ExamRoom_Software.zip" --title "Exam Room Builder $env:GITHUB_REF_NAME" --notes-file docs\RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { throw "creating the release failed" }
