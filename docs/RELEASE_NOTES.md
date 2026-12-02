@@ -1,7 +1,15 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.4
+## What's new in v0.1.5
+
+- **Windows 10 and 11:** `Start_Exam.bat` opens the exam room in the classic console window that every
+  Windows 10 and 11 PC has, with a fallback to plain PowerShell (also safe for folder names with brackets).
+- Every build now tests the exam room on a Windows 10-generation and a Windows 11-generation machine:
+  the room starts and waits for the student, its protections work.
+- `README.txt` has a one-line PowerShell command that installs Python, Java JDK and GCC/G++ on lab PCs.
+
+## v0.1.4
 
 **Exam room hardened against cheating** (39 attack tests, all defeated):
 - The room opens in the classic console window: no Windows Terminal tabs or split panes. Started inside

@@ -188,6 +188,19 @@ Works on Windows 10/11 as it is - nothing to install.
   the key over, so earlier sealed files still open with the new password.
 
 -------------------------------------------------------------------------------
+SETTING UP LAB PCs (Windows 10 and 11)
+-------------------------------------------------------------------------------
+  The exam room itself needs nothing installed. To let students RUN their
+  code (F5 / R), each PC needs the compilers. Open PowerShell as
+  Administrator (right-click Start > Terminal (Admin)) and paste this ONE line
+  - it installs Python 3.13, Java JDK 21 and GCC/G++ for all users:
+
+  foreach ($id in 'Python.Python.3.13','EclipseAdoptium.Temurin.21.JDK','BrechtSanders.WinLibs.POSIX.UCRT') { winget install -e --id $id --scope machine --silent --accept-package-agreements --accept-source-agreements }; $g = Get-ChildItem "$env:ProgramFiles\WinGet\Packages" -Recurse -Filter gcc.exe -ErrorAction SilentlyContinue | Where-Object FullName -like '*WinLibs*\mingw64\bin\gcc.exe' | Select-Object -First 1; if ($g) { $p = [Environment]::GetEnvironmentVariable('Path','Machine'); if ($p -notlike "*$($g.DirectoryName)*") { [Environment]::SetEnvironmentVariable('Path', "$p;$($g.DirectoryName)", 'Machine') } }; 'Done - open a NEW window and check:  py --version ; javac -version ; gcc --version ; g++ --version'
+
+  Windows 10: if "winget" is not found, first install "App Installer" from
+  the Microsoft Store. Try one lab PC with a test room before the exam.
+
+-------------------------------------------------------------------------------
 LIMITS
 -------------------------------------------------------------------------------
   The anti-cheat runs on the student's own PC: it blocks, deters and records,
