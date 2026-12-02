@@ -16,9 +16,10 @@ locked-down exam room on lab PCs, and evaluate the sealed submissions** - withou
   calendar and clock for the date and time.
 - **Exam room for students** - full-screen answer editor inside the exam window; **F5 compiles and runs the
   code next to it** (errors marked on their lines, output and input in a side pane); pictures open full screen
-  inside the exam; a live clock on every screen; leaving the window (Alt+Tab, another app), closing it or
+  inside the exam; leaving the window (Alt+Tab, another app), closing it or
   quitting **locks the exam** until
-  the faculty unlocks it.
+  the faculty unlocks it; programs that try to cheat (run commands, read files elsewhere, use the network)
+  are not run, pasting text copied before the exam is impossible, and the PC remembers a lock.
 - **Sealed submissions** - the final submission is encrypted (AES-256 + RSA-3072, tamper-evident); the student
   gets a **receipt code** (SHA-256 fingerprint of the sealed file); afterwards the exam room **removes itself**
   from the student's PC. Only the faculty app (with the faculty password) can open the file.

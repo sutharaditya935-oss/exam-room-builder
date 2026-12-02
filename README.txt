@@ -79,14 +79,30 @@ Works on Windows 10/11 as it is - nothing to install.
 -------------------------------------------------------------------------------
 3. DURING THE EXAM (student side)
 -------------------------------------------------------------------------------
-  - The exam window is maximized and kept on top.
-  - A live CLOCK (time, to the second) is shown at the top right of every
-    exam screen and in the editor, and in the window title. It is the PC's
-    own clock - make sure the lab PCs show the right time before the exam
-    (Windows Settings > Time & language > Set time automatically).
-  - Students write answers INSIDE the window in a full-screen editor.
+  - The exam window is maximized and kept on top. It is the classic console
+    window (no tabs or split panes - a terminal tab would be a way out).
   - Leaving the window LOCKS the exam: the window shows EXAM VIOLATION and
     only the faculty password unlocks it (type U on the lock screen).
+    Alt+Tab, the Windows key, Start, Win+R, Win+Tab, minimising, another app
+    or window all count. Even if a student starts the room inside Windows
+    Terminal, switching to another tab or pane counts as leaving.
+  - The PC remembers a lock (and an open exam) of this exam, also outside the
+    room folder: deleting the room's files or starting a fresh copy of the
+    room does NOT remove a lock. Only the faculty unlock, the final submission
+    or a faculty collect clears it. (If you test a room on your own PC and
+    start a fresh copy of the same exam later, it opens locked - unlock it
+    with the faculty password.)
+  - When the exam starts (and after every unlock) the clipboard and the Win+V
+    clipboard history are emptied, so nothing copied before can be pasted in.
+    When a new student signs in, anything put into the room's answers folder
+    beforehand (prepared answers, notes) is removed.
+  - Programs that try to start other programs (command prompt, system(),
+    os.system, ProcessBuilder ...), use the network, read files outside the
+    exam folder, or hide code (eval, exec, __import__, reflection) are NOT run
+    - with R and with F5. The student sees why; the attempt is logged.
+  - The faculty log (shown in Evaluate) also gets a NOTICE when: text arrives
+    faster than anyone can type (pasted or typed by a tool), a second screen
+    is connected, or a remote-control / keyboard-automation app is running.
   - Closing the exam window (X, Alt+F4, shutting the PC down) or quitting with Q
     before the FINAL submit also counts as leaving: when the room is opened
     again it shows the lock screen with the reason. Answers are never lost -
@@ -174,9 +190,20 @@ Works on Windows 10/11 as it is - nothing to install.
 -------------------------------------------------------------------------------
 LIMITS
 -------------------------------------------------------------------------------
-  The anti-cheat runs on the student's own PC: it deters and records, but a
-  student who knows PowerShell could work around it. For high-stakes exams
-  also use Windows Kiosk mode / Assigned Access or Safe Exam Browser.
+  The anti-cheat runs on the student's own PC: it blocks, deters and records,
+  but software cannot fully protect itself on a PC the student controls.
+  What it CANNOT stop (so supervise for these):
+    - A student who changes the room's own program file (ExamRoom.ps1) or
+      deletes this PC's lock record in the registry (regedit) - both need
+      leaving the exam first, which is already recorded and locks the exam.
+    - A phone, a printed note or another person next to the student.
+    - Notes on a second screen (it is reported, not blocked) and a cleverly
+      disguised program (the check is strong, not perfect).
+    - Internet access from a student's program written in a way the check
+      does not recognise - turn off the internet on lab PCs during exams.
+  For high-stakes exams also use Windows Kiosk mode / Assigned Access or
+  Safe Exam Browser, a standard (non-admin) Windows account for students, and
+  block regedit / Task Manager with the lab's group policy.
 
 -------------------------------------------------------------------------------
 TRY IT FIRST

@@ -1,7 +1,22 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.3
+## What's new in v0.1.4
+
+**Exam room hardened against cheating** (39 attack tests, all defeated):
+- The room opens in the classic console window: no Windows Terminal tabs or split panes. Started inside
+  Windows Terminal anyway, switching to another tab or pane locks the exam.
+- The PC remembers a lock: deleting the room's files or starting a fresh copy of the room no longer removes it.
+- Clipboard and Win+V history are emptied when the exam starts; files planted in the room before the exam
+  (prepared answers, notes) are removed when a student signs in.
+- Student programs that start other programs, use the network, read files outside the exam folder or hide
+  code (eval, exec, __import__, reflection) are not run; the attempt is logged.
+- Faculty log notices: text arriving faster than anyone can type, a second screen, remote-control or
+  keyboard-automation apps.
+- Also: the student-room clock was removed; Ctrl+S in the student editor saves again (it used to pause the
+  window and swallow the next key); "Q.10" no longer wraps on question papers.
+
+## v0.1.3
 
 - **Live clock in the student exam room:** the time (to the second) at the top right of every exam screen and
   in the editor, plus in the window title. It reads the PC clock and keeps ticking while students type, code

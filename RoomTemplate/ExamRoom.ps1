@@ -42,70 +42,6 @@ namespace ExamVT {
     }
 }
 '@ } catch { }
-    # Live clock: a background timer reads the PC clock 5 times a second and rewrites only the clock's
-    # characters in place (WriteConsoleOutputCharacter: no cursor move, colours kept), so it keeps
-    # ticking while the student types, a program runs or the room waits for input. Before each write it
-    # checks that its own text is still there - if the screen scrolled or was redrawn it stops instead of
-    # writing over anything else. The window title shows the time as well (to the minute).
-    try { Add-Type -ErrorAction Stop -TypeDefinition @'
-using System; using System.Text; using System.Threading; using System.Globalization; using System.Runtime.InteropServices;
-namespace ExamVT {
-    public static class Clock {
-        [StructLayout(LayoutKind.Sequential)] struct COORD { public short X; public short Y; }
-        [StructLayout(LayoutKind.Sequential)] struct SMALL_RECT { public short L, T, R, B; }
-        [StructLayout(LayoutKind.Sequential)] struct CSBI { public COORD Size; public COORD Cursor; public ushort Attr; public SMALL_RECT Win; public COORD Max; }
-        [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool WriteConsoleOutputCharacterW(IntPtr h, string s, uint n, COORD at, out uint written);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool ReadConsoleOutputCharacterW(IntPtr h, StringBuilder s, uint n, COORD at, out uint read);
-        [DllImport("kernel32.dll")] static extern bool GetConsoleScreenBufferInfo(IntPtr h, out CSBI info);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool SetConsoleTitleW(string t);
-        static readonly object lk = new object();
-        static Timer timer; static IntPtr hOut;
-        static int row = -1, col = 0; static string shown = "";
-        static string titleBase = ""; static string titleShown = ""; static DateTime tzCleared = DateTime.MinValue;
-        public static int Width { get { return 13; } }
-        // the clock text, always 13 characters: " 10:42:07 AM "
-        public static string Text() {
-            if ((DateTime.UtcNow - tzCleared).TotalSeconds > 60) { TimeZoneInfo.ClearCachedData(); tzCleared = DateTime.UtcNow; }   // follow a time zone / clock change
-            return (" " + DateTime.Now.ToString("h:mm:ss tt", CultureInfo.InvariantCulture)).PadRight(13);
-        }
-        public static void Start(string title) {
-            lock (lk) {
-                titleBase = title ?? "";
-                if (timer != null) return;
-                hOut = GetStdHandle(-11);
-                timer = new Timer(Tick, null, Timeout.Infinite, Timeout.Infinite);   // created paused, started once stored
-                timer.Change(0, Timeout.Infinite);
-            }
-        }
-        // the next update lands just after the next full second (and never waits longer than 250 ms)
-        static int NextDelay() { int ms = 1000 - DateTime.Now.Millisecond + 15; return Math.Max(15, Math.Min(250, ms)); }
-        // the clock now sits at (r, c), and 'text' is what the screen shows there right now
-        public static void Place(int r, int c, string text) { lock (lk) { row = r; col = c; shown = text ?? ""; } }
-        public static void Hide() { lock (lk) { row = -1; shown = ""; } }
-        public static bool Visible { get { lock (lk) { return row >= 0; } } }
-        public static string Shown { get { lock (lk) { return shown; } } }
-        static void Tick(object o) {
-            try {
-                lock (lk) {
-                    string t = Text();
-                    string tt = titleBase + "   " + DateTime.Now.ToString("h:mm tt", CultureInfo.InvariantCulture);
-                    if (tt != titleShown) { SetConsoleTitleW(tt); titleShown = tt; }
-                    if (row < 0 || t == shown) return;
-                    CSBI bi; if (!GetConsoleScreenBufferInfo(hOut, out bi)) return;
-                    if (col < 0 || col + t.Length > bi.Size.X || row >= bi.Size.Y) { row = -1; return; }
-                    COORD at = new COORD(); at.X = (short)col; at.Y = (short)row;
-                    StringBuilder cur = new StringBuilder(t.Length + 1); uint got;
-                    if (!ReadConsoleOutputCharacterW(hOut, cur, (uint)t.Length, at, out got)) return;
-                    if (cur.ToString(0, (int)Math.Min(got, (uint)cur.Length)) != shown) { row = -1; return; }   // not our clock any more: stop
-                    uint w; if (WriteConsoleOutputCharacterW(hOut, t, (uint)t.Length, at, out w)) shown = t;
-                }
-            } catch { }
-            finally { try { timer.Change(NextDelay(), Timeout.Infinite); } catch { } }
-        }
-    }
-}
-'@ } catch { }
     $vh = [ExamVT.Con]::GetStdHandle(-11); $vm = [uint32]0
     if ([ExamVT.Con]::GetConsoleMode($vh, [ref]$vm)) { $Global:VT = [ExamVT.Con]::SetConsoleMode($vh, ($vm -bor 0x0004)) }   # virtual terminal processing
 } catch { }
@@ -221,8 +157,6 @@ if (-not $FacultyHash) { Fail-Start "This exam has no faculty password set." }
 $TotalMarks = 0; foreach ($q in $Questions) { $TotalMarks += $q.Marks }
 # a recognisable window / tab title (classic console and Windows Terminal)
 try { $Host.UI.RawUI.WindowTitle = "Exam Room - " + $Exam.Title } catch { }
-$ClockOn = $false
-try { if ('ExamVT.Clock' -as [type]) { [ExamVT.Clock]::Start("Exam Room - " + $Exam.Title); $ClockOn = $true } } catch { }
 
 # ==================== EXAM LOCKDOWN (Windows only) ====================
 # NOTE: a script cannot truly block Alt+Tab / Win / Ctrl+Alt+Del / Task Manager.
@@ -234,6 +168,16 @@ $TermFlag = Join-Path $Room ".terminated"
 # present while an exam session is running. If it is still there when the room starts, the previous
 # session ended WITHOUT a final submission (window closed, Alt+F4, PC shut down) -> that counts as leaving.
 $SessionFlag = Join-Path $Room ".session"
+# This PC ALSO remembers an open session and a lock of THIS exam (by the exam's fingerprint), outside the
+# room folder - so deleting the room's lock files, or starting a fresh copy of the room, does not get rid
+# of a lock. Cleared only by a faculty unlock (the lock) or the final submission / faculty collect (all).
+$PcRecordKey = "HKCU:\Software\ExamRoomBuilder\Sessions\" + $ExamSha256.Substring(0, 16)
+function Get-PcRecord { try { return (Get-ItemProperty -LiteralPath $PcRecordKey -ErrorAction Stop) } catch { return $null } }
+function Set-PcRecord([string]$name, [string]$value) {
+    try { if (-not (Test-Path -LiteralPath $PcRecordKey)) { New-Item -Path $PcRecordKey -Force | Out-Null }; Set-ItemProperty -LiteralPath $PcRecordKey -Name $name -Value $value } catch { }
+}
+function Remove-PcRecordValue([string]$name) { try { Remove-ItemProperty -LiteralPath $PcRecordKey -Name $name -ErrorAction Stop } catch { } }
+function Clear-PcRecord { try { Remove-Item -LiteralPath $PcRecordKey -Recurse -Force -ErrorAction Stop } catch { } }
 
 # Record that the student left the exam and lock it (the lock screen appears / appears on the next start).
 function Write-ExamViolation([string]$reason, [string]$detail) {
@@ -241,7 +185,48 @@ function Write-ExamViolation([string]$reason, [string]$detail) {
     try { Add-Content -LiteralPath $FocusLog -Value ($ts + "  student left the exam window -> " + $detail) } catch { }
     try { Set-Content -LiteralPath (Join-Path $Room "EXAM_ENDED_VIOLATION.txt") -Encoding UTF8 -Value ("EXAM LOCKED DUE TO A VIOLATION`r`nReason: " + $reason + "`r`nTime: " + $ts) } catch { }
     try { Set-Content -LiteralPath $TermFlag -Value $ts -Encoding UTF8 } catch { }
+    Set-PcRecord "Locked" $ts
     $Global:ExamSignal.Violation = $true
+}
+# Something the faculty should know about, without locking the exam (shown in Evaluate).
+function Write-ExamNotice([string]$text) {
+    try { Add-Content -LiteralPath $FocusLog -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  NOTICE: " + $text) } catch { }
+}
+# Things that help a student WITHOUT leaving the exam window cannot be blocked from inside a program,
+# but the faculty is told: a second screen (notes shown next to the exam), remote-control apps (someone
+# else helps), keyboard-automation apps (a prepared answer typed in by a tool).
+function Write-EnvironmentNotices {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $n = [System.Windows.Forms.Screen]::AllScreens.Count
+        if ($n -gt 1) { Write-ExamNotice ([string]$n + " screens are connected to this PC (notes could be shown on another screen)") }
+    } catch { }
+    $watch = @{ "AutoHotkey" = "keyboard automation"; "AutoHotkey64" = "keyboard automation"; "AutoHotkeyU64" = "keyboard automation"; "AutoHotkeyU32" = "keyboard automation"
+                "AutoIt3" = "keyboard automation"; "AutoIt3_x64" = "keyboard automation"; "PowerToys.KeyboardManagerEngine" = "keyboard remapping"
+                "PowerToys.PowerAccent" = "keyboard tool"; "PowerToys.TextExtractor" = "screen text copy"; "Ditto" = "clipboard manager"; "ClipClip" = "clipboard manager"
+                "TeamViewer" = "remote control"; "AnyDesk" = "remote control"; "RustDesk" = "remote control"; "UltraViewer" = "remote control"; "UltraViewer_Desktop" = "remote control"
+                "Parsec" = "remote control"; "chrome_remote_desktop_host" = "remote control"; "remoting_host" = "remote control"; "mstsc" = "remote desktop"; "vncviewer" = "remote control"; "winvnc" = "remote control"; "tvnserver" = "remote control" }
+    $seen = @{}
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($watch.ContainsKey($p.ProcessName) -and -not $seen.ContainsKey($p.ProcessName)) {
+            $seen[$p.ProcessName] = $true
+            Write-ExamNotice ("'" + $p.ProcessName + "' is running on this PC (" + $watch[$p.ProcessName] + ")")
+        }
+    }
+}
+# Text copied BEFORE the exam must not be pasted into it: empty the clipboard and its Win+V history
+# (also pinned items) when the exam starts and after every faculty unlock.
+function Clear-ExamClipboard {
+    try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; [System.Windows.Forms.Clipboard]::Clear() } catch { }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+        $null = [Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType = WindowsRuntime]
+        $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+        $op = [Windows.ApplicationModel.DataTransfer.Clipboard]::GetHistoryItemsAsync()
+        $task = $asTask.MakeGenericMethod([Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult]).Invoke($null, @($op))
+        if ($task.Wait(3000)) { foreach ($it in @($task.Result.Items)) { [void][Windows.ApplicationModel.DataTransfer.Clipboard]::DeleteItemFromHistory($it) } }
+        [void][Windows.ApplicationModel.DataTransfer.Clipboard]::ClearHistory()
+    } catch { }
 }
 $Global:FocusWatcher = $null
 # shared with the background watcher: it sets Violation=$true, the room then shows the lock screen
@@ -321,6 +306,8 @@ function Start-FocusWatch {
         $rs.SessionStateProxy.SetVariable("RoomDir",  $Room)
         $rs.SessionStateProxy.SetVariable("Signal",   $Global:ExamSignal)
         $rs.SessionStateProxy.SetVariable("MaxExits", $MaxExits)
+        $rs.SessionStateProxy.SetVariable("RegKey",   $PcRecordKey)
+        $rs.SessionStateProxy.SetVariable("ExamTitle", ("Exam Room - " + $Exam.Title))
         $ps = [powershell]::Create(); $ps.Runspace = $rs
         $ps.AddScript({
             try {
@@ -346,13 +333,19 @@ function Start-FocusWatch {
                 Start-Sleep -Milliseconds 250
                 $fg = [EW.W]::GetForegroundWindow()
                 if ($fg -eq [System.IntPtr]::Zero) { continue }                         # mid-switch, no window yet
-                if ($fg -eq $mine -or $fg -eq $console) { $away = 0; continue }
-                $fpid = [uint32]0; [EW.W]::GetWindowThreadProcessId($fg, [ref]$fpid) | Out-Null
-                # the exam room's own picture viewer (a window of THIS process) is part of the exam
-                if ($fpid -eq $selfPid) { $away = 0; continue }
-                $pname = ""; try { $pname = (Get-Process -Id $fpid -ErrorAction Stop).ProcessName } catch { }
                 $sb = New-Object System.Text.StringBuilder 512; [EW.W]::GetWindowText($fg, $sb, 512) | Out-Null
                 $title = $sb.ToString()
+                if ($fg -eq $mine -or $fg -eq $console) {
+                    # Inside a terminal app (Windows Terminal) the SAME window can show another tab or a split
+                    # pane with a command prompt: its title is then no longer the exam's title -> leaving.
+                    if ($mine -eq $console -or $title.StartsWith($ExamTitle)) { $away = 0; continue }
+                    $pname = "another tab or pane of the terminal"
+                } else {
+                    $fpid = [uint32]0; [EW.W]::GetWindowThreadProcessId($fg, [ref]$fpid) | Out-Null
+                    # the exam room's own picture viewer (a window of THIS process) is part of the exam
+                    if ($fpid -eq $selfPid) { $away = 0; continue }
+                    $pname = ""; try { $pname = (Get-Process -Id $fpid -ErrorAction Stop).ProcessName } catch { }
+                }
                 $away++
                 $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
                 if ($away -eq 1) {
@@ -363,6 +356,7 @@ function Start-FocusWatch {
                     $msg = "EXAM LOCKED DUE TO A VIOLATION`r`nReason: the student left the exam window (switched to another tab/app).`r`nSwitched to: [" + $pname + "] " + $title + "`r`nExits this session: " + $exits + "`r`nTime: $ts"
                     try { Set-Content -LiteralPath (Join-Path $RoomDir "EXAM_ENDED_VIOLATION.txt") -Value $msg -Encoding UTF8 } catch { }
                     try { Set-Content -LiteralPath $TermFlag -Value $ts -Encoding UTF8 } catch { }
+                    try { if (-not (Test-Path -LiteralPath $RegKey)) { New-Item -Path $RegKey -Force | Out-Null }; Set-ItemProperty -LiteralPath $RegKey -Name Locked -Value $ts } catch { }
                     $Signal.Violation = $true      # the room sees this at once and shows the LOCK screen (window stays open)
                     return
                 }
@@ -420,6 +414,16 @@ function Ensure-Room {
         if (-not (Test-Path -LiteralPath $p)) { [System.IO.File]::WriteAllText($p, $q.Starter, $Utf8NoBom) }   # no BOM: javac rejects it
     }
 }
+# A NEW student starts from the exam's clean files: answers written in advance or notes put into the
+# answers folder before the exam (a program could read them) are removed when the student signs in.
+function Reset-AnswerFolder {
+    $planted = @(Get-ChildItem -LiteralPath $AnsDir -Force -ErrorAction SilentlyContinue | Where-Object {
+        $n = $_.Name; $ans = $Questions | Where-Object { $_.File -eq $n } | Select-Object -First 1
+        (-not $ans) -or ([System.IO.File]::ReadAllText($_.FullName) -ne $ans.Starter) })
+    foreach ($f in $planted) { try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -ErrorAction Stop } catch { } }
+    Ensure-Room
+    if ($planted.Count) { Write-ExamNotice ([string]$planted.Count + " file(s) found in the answers folder before the exam started were removed: " + (($planted | ForEach-Object Name) -join ", ")) }
+}
 
 # ---- screen pieces: header panel, thin rules, tinted notice bands, key chips ----
 function Get-ScreenWidth { try { return [Math]::Max(40, [Console]::WindowWidth - 1) } catch { return 79 } }
@@ -438,35 +442,13 @@ function Write-Key([string]$k, [string]$text, [string]$tone = 'Muted') {
     Out-Style ("  " + $text) $tone
 }
 # the header panel on every screen: accent stripe, exam title, subject line, and what this screen is
-# ---- the live clock (top right of every screen; see ExamVT.Clock) ----
-function Get-ClockText { if ($ClockOn) { try { return [ExamVT.Clock]::Text() } catch { } }; return "" }
-function Hide-Clock { if ($ClockOn) { try { [ExamVT.Clock]::Hide() } catch { } } }
-# the clock is written last on its row; then the timer keeps it up to date in place
-function Write-ClockHere([string]$bg) {
-    $ct = Get-ClockText; if (-not $ct) { return }
-    $r = [Console]::CursorTop; $c = [Console]::CursorLeft
-    if ($bg) { Write-Con $ct 'Accent' $bg $true } else { Write-Con $ct 'Accent' '' $true }
-    try { [ExamVT.Clock]::Place($r, $c, $ct) } catch { }
-}
-# a panel row with the clock at its right end (falls back to a plain row when there is no room)
-function Write-PanelRowClock([string[]]$parts, [string]$bg = 'Panel') {
-    $w = 79; try { $w = [Math]::Max(40, [Console]::WindowWidth - 1) } catch { }
-    $ct = Get-ClockText
-    if (-not $ct -or $w -lt 60) { Write-PanelRow $parts $bg; return }
-    $label = "time"
-    Write-ConRow ($parts + @(" ", "Text")) $bg ($w - $ct.Length - $label.Length)
-    Write-Con $label 'Dim' $bg
-    Write-ClockHere $bg
-    [Console]::WriteLine()
-}
 function Banner([string]$sub, [string]$tone = 'Accent') {
-    Hide-Clock
     Clear-Host
     $info = @()
     if ($Exam.SubjectCode) { $info += ("Subject code " + $Exam.SubjectCode) }
     if ($Exam.Institution) { $info += [string]$Exam.Institution }
     Write-PanelRow @()
-    Write-PanelRowClock @("  ", "Text", $Stripe, $tone, "  EXAM ROOM   ", "Dim", [string]$Exam.Title, "Text!")
+    Write-PanelRow @("  ", "Text", $Stripe, $tone, "  EXAM ROOM   ", "Dim", [string]$Exam.Title, "Text!")
     if ($info.Count) { Write-PanelRow @(("     " + ($info -join ("  " + $Bullet + "  "))), "Muted") }
     if ($sub) { Write-PanelRow @(("     " + $sub), ($tone + "!")) }
     Write-PanelRow @()
@@ -558,6 +540,7 @@ function Build-SubmissionZip($st, [string]$when, [bool]$terminated, [string]$kin
 # everything else of this exam room from the PC (answers, logs, the room itself).
 function Destroy-Room([string]$sealedPath, [string]$why) {
     Stop-FocusWatch
+    Clear-PcRecord                 # the exam on this PC is finished: the next student starts clean
     $final = Join-Path $ScriptDir (Split-Path $sealedPath -Leaf)
     Move-Item -LiteralPath $sealedPath -Destination $final -Force
     # ---- submission receipt: SHA-256 fingerprint of the sealed file ----
@@ -854,6 +837,14 @@ function Set-PaneErrors($R, $list) {
 function Invoke-PaneBuild($q, $R) {
     $R.Lines.Clear(); $R.Open = $false; $R.Scroll = 0; $R.Exe = $null
     Set-PaneErrors $R (New-Object System.Collections.Generic.List[object])
+    $why = Get-BlockedReason $q
+    if ($why) {
+        Write-BlockedRun $q $why
+        Add-RunOut $R "This program was NOT run.`n" 'Danger'
+        Add-RunOut $R ("In the exam, programs may not " + $why + "`n") 'Warning'
+        Add-RunOut $R "Programs may only read their input, calculate and print. This attempt is recorded for your faculty.`n" 'Muted'
+        $R.Status = "not run - not allowed"; $R.StatusTone = "Danger"; return
+    }
     $missing = ""
     switch ($q.Type) {
         "java" {
@@ -965,6 +956,7 @@ function Edit-AnswerFullScreen($q) {
     $isPy = ($q.Type -eq "python")
     $isCode = ($q.Type -ne "text")
     $Run = New-PaneState                                  # the run pane (F5): output, errors, running program
+    $fastLast = [DateTime]::MinValue; $fastStart = [DateTime]::Now; $fastRun = 0; $fastDone = $false     # typing-speed check (see 'a normal character')
     $oldCtrlC = [Console]::TreatControlCAsInput
     [Console]::TreatControlCAsInput = $true          # Ctrl+C / Ctrl+S etc. come to the editor
     # Without this the console treats Ctrl+S as "pause output" while the editor waits for keys:
@@ -978,7 +970,7 @@ function Edit-AnswerFullScreen($q) {
         while ($true) {
             # ================= draw =================
             $W = [Console]::WindowWidth; $H = [Console]::WindowHeight
-            if ($W -ne $lastW -or $H -ne $lastH) { Hide-Clock; [Console]::ResetColor(); Clear-Host; $lastW = $W; $lastH = $H }
+            if ($W -ne $lastW -or $H -ne $lastH) { [Console]::ResetColor(); Clear-Host; $lastW = $W; $lastH = $H }
             $rows = [Math]::Max(1, $H - 3)
             # split view: code on the left, the output pane on the right
             $paneOn = $Run.Pane; $edW = $W - 1; $ow = 0
@@ -996,13 +988,8 @@ function Edit-AnswerFullScreen($q) {
 
             # top bar: question label (accent), title, then type / marks / file in a softer tone
             [Console]::SetCursorPosition(0, 0)
-            $topParts = @(("  " + $Stripe + " "), "Accent", ($q.Label + "   "), "Accent!", ($q.Title + "      "), "Text!",
-                          ($LangInfo[$q.Type].Name + "  " + $Bullet + "  " + $q.Marks + " marks  " + $Bullet + "  " + $q.File), "Muted")
-            $clk = Get-ClockText
-            if ($clk -and $W -ge 60) {
-                Write-ConRow ($topParts + @(" ", "Text")) 'Panel' ($W - 1 - $clk.Length - 4)
-                Write-Con "time" 'Dim' 'Panel'; Write-ClockHere 'Panel'
-            } else { Write-ConRow $topParts 'Panel' ($W - 1) }
+            Write-ConRow @(("  " + $Stripe + " "), "Accent", ($q.Label + "   "), "Accent!", ($q.Title + "      "), "Text!",
+                           ($LangInfo[$q.Type].Name + "  " + $Bullet + "  " + $q.Marks + " marks  " + $Bullet + "  " + $q.File), "Muted") 'Panel' ($W - 1)
 
             for ($r = 0; $r -lt $rows; $r++) {
                 $i = $top + $r
@@ -1148,7 +1135,7 @@ function Edit-AnswerFullScreen($q) {
                     } else { $msg = "this question has no picture" }
                 }
                 elseif ($key -eq "F1" -or ($ctrl -and $key -eq "Q")) {
-                    Hide-Clock; [Console]::ResetColor(); Clear-Host
+                    [Console]::ResetColor(); Clear-Host
                     Write-Host (" " + $q.Label + "   " + $q.Title) -ForegroundColor White
                     Write-Host (" " + (Get-QInfo $q)) -ForegroundColor Gray
                     Write-Host ""; Write-Host $q.Text; Write-Host ""
@@ -1206,6 +1193,17 @@ function Edit-AnswerFullScreen($q) {
                         $line = $line.Remove($cx - 4, 4); $cx -= 4         # auto-dedent a closing brace
                     }
                     $L[$cy] = $line.Insert($cx, [string]$ch); $cx++
+                    # typing speed over a stretch of continuous input (a pause of 0.7 s starts a new stretch):
+                    # 60+ characters at more than 20 per second on average - people type about 5-12 - means a
+                    # paste or a typing tool. Told to the faculty once per stretch.
+                    $tNow = [DateTime]::Now
+                    if (($tNow - $fastLast).TotalMilliseconds -gt 700) { $fastStart = $tNow; $fastRun = 0; $fastDone = $false }
+                    $fastLast = $tNow; $fastRun++
+                    $secs = [Math]::Max(0.001, ($tNow - $fastStart).TotalSeconds)
+                    if ($fastRun -ge 60 -and -not $fastDone -and ($fastRun / $secs) -gt 20) {
+                        $fastDone = $true
+                        Write-ExamNotice ([string]$fastRun + " characters arrived faster than anyone can type (" + [int]($fastRun / $secs) + " per second) in " + $q.Label + " - pasted, or typed by a tool")
+                    }
                 }
                 elseif ($ctrl -and $key -eq "Z") {
                     if ($undo.Count -gt 0) {
@@ -1236,7 +1234,6 @@ function Edit-AnswerFullScreen($q) {
         [Console]::TreatControlCAsInput = $oldCtrlC
         [Console]::ResetColor()
         [Console]::CursorVisible = $true
-        Hide-Clock
         Clear-Host
     }
 }
@@ -1439,11 +1436,66 @@ function Invoke-Interactive([string]$exe, [string]$arguments, [string]$dir) {
     return @{ StartFailed = $false; Stopped = $why; ExitCode = $code; Seconds = [Math]::Round($sw.Elapsed.TotalSeconds, 1) }
 }
 
+# ---------------- what a student's program may NOT do in the exam ----------------
+# "Run" must not become a way to cheat: a program that starts other programs (command prompt, browser),
+# uses the network, reads files outside the exam folder, or hides code from this check is NOT run.
+# The attempt is written in the faculty log. Returns "" when the program may run, else the reason.
+function Get-BlockedReason($q) {
+    $code = ""; try { $code = [System.IO.File]::ReadAllText((AnswerPath $q)) } catch { return "" }
+    # ignore comments, so a word in a comment does not count
+    if ($q.Type -eq "python") { $src = [regex]::Replace($code, '(?m)#.*$', '') }
+    else { $src = [regex]::Replace([regex]::Replace($code, '(?s)/\*.*?\*/', ' '), '(?m)//.*$', '') }
+    $rules = @()
+    # a path outside the exam folder in a text: "C:\\...", "D:/...", "\\\\server\\...", "../" (escapes like \n, \t are not paths)
+    $rules += ,@('["''][^"''\r\n]*?(?:\b[A-Za-z]:(?:/|\\\\|\\(?![ntr0abfvx"''\\]))|\.\.(?:/|\\\\|\\(?![ntr0abfvx"''\\])))|["'']\\\\\\\\', "use files outside the exam folder")
+    if ($q.Type -eq "python") { $rules += ,@('\b[rR]["''][^"''\r\n]*?(?:[A-Za-z]:[\\/]|\.\.[\\/]|^\\\\)', "use files outside the exam folder") }
+    switch ($q.Type) {
+        { $_ -eq "c" -or $_ -eq "cpp" } {
+            $s2 = [regex]::Replace($src, '\bsystem\s*\(\s*"(cls|pause|clear)"\s*\)', '')        # harmless screen helpers are allowed
+            $src = $s2
+            $rules += ,@('\b(system|_?w?popen|_?exec[lv]p?e?|_?spawn[lv]p?e?|ShellExecute\w*|CreateProcess\w*|WinExec)\s*\(', "start other programs")
+            $rules += ,@('#\s*include\s*[<"](windows|winsock2?|ws2tcpip|wininet|winhttp|urlmon|shellapi|process|io|direct|dirent)\.h[>"]', "use Windows system functions, files or the network")
+            $rules += ,@('\b(socket|connect|WSAStartup|URLDownloadToFile\w*|InternetOpen\w*|LoadLibrary\w*|GetProcAddress|remove|rename|_?unlink|_?rmdir|_?chdir)\s*\(', "use the network or change files")
+            $rules += ,@('\b(fopen|freopen|_?wfopen|_?open|_?sopen)\s*\(\s*(?!"[^"\\/:]*"\s*,)', "open files outside the exam folder")
+        }
+        "python" {
+            $rules += ,@('(?m)^\s*(import|from)\s+(os|subprocess|socket|urllib|urllib2|urllib3|http|requests|ftplib|smtplib|telnetlib|webbrowser|ctypes|shutil|pathlib|glob|multiprocessing|asyncio|platform|winreg|pty|importlib|builtins|pickle|marshal|code|runpy|zipimport|io|tempfile)\b', "use other programs, files or the network")
+            $rules += ,@('\b(__import__|exec|eval|compile|getattr|setattr|delattr|globals|locals|vars|breakpoint)\s*\(|__builtins__|__class__|__subclasses__|__globals__|__dict__', "run hidden code (use int(input()) instead of eval)")
+            $rules += ,@('\bopen\s*\(\s*(?![rRbBuUfF]{0,2}["''][^"''\\/:]*["'']\s*[,)])', "open files outside the exam folder")
+        }
+        "java" {
+            $rules += ,@('\b(Runtime\s*\.\s*getRuntime|ProcessBuilder|ProcessHandle|java\.lang\.Process)\b', "start other programs")
+            $rules += ,@('\bjava\.net\b|\b(Socket|ServerSocket|URL|URI|HttpClient|HttpURLConnection|DatagramSocket)\s*[\.(]', "use the network")
+            $rules += ,@('\bjava\.nio\.file\b|\b(Files|Paths|Path)\s*\.\s*\w+\s*\(', "use files outside the exam folder")
+            $rules += ,@('\bnew\s+(File|FileReader|FileInputStream|FileWriter|FileOutputStream|RandomAccessFile)\s*\(\s*(?!"[^"\\/:]*"\s*[,)])', "open files outside the exam folder")
+            $rules += ,@('\bjava\.lang\.reflect\b|\bClass\s*\.\s*forName\b|\.getDeclared\w+\s*\(|\.getMethod\s*\(|\.invoke\s*\(|\bjava\.awt\.Desktop\b|\bDesktop\s*\.|\bSystem\s*\.\s*(load|loadLibrary)\s*\(|\bnative\s+\w', "run hidden code or other programs")
+        }
+    }
+    foreach ($r in $rules) {
+        $m = [regex]::Match($src, $r[0])
+        if ($m.Success) { return ($r[1] + "  (found: " + $m.Value.Trim() + ")") }
+    }
+    return ""
+}
+function Write-BlockedRun($q, [string]$why) {
+    Write-ExamNotice ("blocked a program for " + $q.Label + " - it tried to " + $why)
+}
+
 function Compile-Run($q) {
     Banner ("Run " + $q.Id + "  -  " + $LangInfo[$q.Type].Name)
     if ($q.Type -eq "text") {
         Write-Host "This is a theory (text) question - there is nothing to run." -ForegroundColor White
         [void](Read-Exam "Press Enter to return"); return
+    }
+    $why = Get-BlockedReason $q
+    if ($why) {
+        Write-BlockedRun $q $why
+        Write-Host ""
+        Out-Style "   This program was NOT run." 'Danger' -Bold
+        Out-Style ("   In the exam, programs may not " + $why) 'Warning'
+        Out-Style "   Programs here may only read their input, calculate and print. This attempt is recorded for your faculty." 'Muted'
+        Write-Host ""
+        [void](Read-Exam "   Press Enter to return"); return
     }
     $run = $null; $missing = ""; $failed = $false
     switch ($q.Type) {
@@ -1623,6 +1675,7 @@ function Show-LockScreen($State) {
             if ((Get-StringSha256 $pw) -eq $FacultyHash) {
                 try { Remove-Item -LiteralPath $TermFlag -Force -ErrorAction SilentlyContinue } catch { }
                 try { Remove-Item -LiteralPath $vf -Force -ErrorAction SilentlyContinue } catch { }
+                Remove-PcRecordValue "Locked"
                 $Global:ExamSignal.Violation = $false
                 $State.Terminated = $false; $State.TerminatedAt = ""; Save-State $State
                 try { Add-Content -LiteralPath $FocusLog -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  faculty unlocked the exam") } catch { }
@@ -1719,6 +1772,17 @@ if ($Faculty) {
     return
 }
 
+# ---- this PC remembers a lock / an open session of this exam that the room's own files no longer show:
+#      the lock files were deleted, or a fresh copy of the room was started instead of the locked one ----
+if (-not (Test-Path -LiteralPath $TermFlag)) {
+    $pc = Get-PcRecord
+    if ($pc -and $pc.Locked) {
+        Write-ExamViolation "this exam was LOCKED on this PC - the lock was removed from the room's files or a fresh copy of the exam room was started" "[lock files removed / fresh copy of the exam room]"
+    } elseif ($pc -and $pc.Session -and -not (Test-Path -LiteralPath $SessionFlag)) {
+        Write-ExamViolation "an exam session was still open on this PC - the room's files were changed or a fresh copy of the exam room was started" "[session files removed / fresh copy of the exam room]"
+    }
+}
+
 # ---- the previous session ended without a final submission (window closed / Alt+F4 / PC shut down) ----
 if ((Test-Path -LiteralPath $SessionFlag) -and -not (Test-Path -LiteralPath $TermFlag)) {
     Write-ExamViolation "the exam window was closed before the final submission" "[the exam window was closed]"
@@ -1736,6 +1800,7 @@ if (-not $State.Enroll) {
     do { $State.Enroll = (([string](Read-Host "Enrollment number")).Trim() -replace '[^A-Za-z0-9_-]', '') } until ($State.Enroll)
     $State.Name   = ([string](Read-Host "Full name")).Trim()
     Save-State $State
+    Reset-AnswerFolder                       # nothing prepared in the room folder before the exam survives
 }
 
 # ---- exam lockdown (students only) ----
@@ -1764,6 +1829,9 @@ try {
             $intro = $false
             # the exam is now running: if this window disappears without a final submission, the next start locks
             if (-not (Test-Path -LiteralPath $SessionFlag)) { try { Set-Content -LiteralPath $SessionFlag -Value (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") -Encoding UTF8 } catch { } }
+            if (-not (Get-PcRecord) -or -not (Get-PcRecord).Session) { Set-PcRecord "Session" (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Set-PcRecord "Enroll" ([string]$State.Enroll) }
+            Clear-ExamClipboard                     # nothing copied before the exam (or while it was locked) can be pasted in
+            Write-EnvironmentNotices                # second screen / remote-control / automation apps -> faculty log
             Run-StudentMenu $State
             break                                   # student chose Q
         } catch {

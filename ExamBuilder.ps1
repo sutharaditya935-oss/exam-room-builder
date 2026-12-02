@@ -1498,6 +1498,8 @@ function Build-PaperXml([bool]$faculty) {
     $rows = @()
     # column widths = the table grid of the GMIU Set A paper (CO column is 710 so "CO1" fits on one line)
     if ($faculty) { $w = @(658, 563, 5995, 1003, 710, 629) } else { $w = @(658, 563, 7167, 1260) }
+    # "Q.10" and up do not fit the label column (it wraps to "Q.1" / "0"): widen it, the question text gives the room
+    if (@($script:Exam.Questions | Where-Object { $_.NewMain }).Count -ge 10) { $w[0] += 200; $w[2] -= 200 }
     if ($faculty) {
         $rows += X-Row @((X-Cell $w[0] $false ""), (X-Cell $w[1] $false ""), (X-Cell $w[2] $false ""),
                          (X-Cell $w[3] $false (X-CPara "Marks" $CSFont $true)), (X-Cell $w[4] $true (X-CPara "CO" $CSFont $true)),
@@ -1725,7 +1727,7 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
         Write-TextFile (Join-Path $studentDir "Start_Exam.bat") @(
             '@echo off',
             'rem Opens the exam room in a MAXIMIZED PowerShell window.',
-            'start "Exam" /max powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"')
+            'rem The classic console window: no tabs or split panes (a terminal tab would be a way out of the exam).', 'start "Exam" /max conhost.exe powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"')
         $ins = @(("=" * 75), ("  " + $script:Exam.Title))
         if ($script:Exam.SubjectCode) { $ins += ("  Subject code " + $script:Exam.SubjectCode) }
         $ins += @(("=" * 75), "",
@@ -1736,7 +1738,12 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "  The exam window is maximized and kept on top. If you LEAVE it (Alt+Tab,",
             "  another app or tab), your exam is LOCKED immediately: the window shows",
             "  EXAM VIOLATION, it is reported to your faculty, and only the faculty can",
-            "  unlock it. Your answers so far are kept.", "",
+            "  unlock it. Your answers so far are kept. Deleting files or starting a new",
+            "  copy of the exam room does not remove a lock - this PC remembers it.",
+            "  Anything copied before the exam cannot be pasted in (the clipboard is emptied).",
+            "  Your programs may only read their input, calculate and print: programs that",
+            "  start other programs, use the network, read files outside the exam folder or",
+            "  use eval/exec are NOT run, and the attempt is reported to your faculty.", "",
             "THE MENU",
             "  Type a question NUMBER to read it and write your answer.",
             "  F5 (inside the editor) compiles and runs your code next to it: errors are marked on",
@@ -1986,7 +1993,7 @@ function Load-Submissions([string]$folder, $rsa = $null) {
         }
         if (-not $st.Enroll) { $st.Enroll = ($z.BaseName -split '_')[0] }
         $logFile = Join-Path $dir "focus_violations.log"
-        if (Test-Path -LiteralPath $logFile) { $st.Log = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -match "left the exam|faculty unlocked" }) }
+        if (Test-Path -LiteralPath $logFile) { $st.Log = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -match "left the exam|faculty unlocked|NOTICE:" }) }
         # saved marks belong to readable submissions only (a damaged/tampered copy with the same number gets none)
         $sv = $null; if ($saved -and $saved.Students -and -not $problem) { $sv = $saved.Students.($st.Enroll) }
         for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
