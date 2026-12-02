@@ -6,13 +6,14 @@ What it does
   WITHOUT internet, for all users:
     - Python 3.13.17               (python.org, signed by the Python Software Foundation)
     - Java JDK 21 - Eclipse Temurin (adoptium.net, signed by the Eclipse Foundation)
-    - GCC / G++ 16.2 for C and C++  (WinLibs, unpacked to C:\Program Files\WinLibs)
+    - GCC / G++ 16.2 for C and C++  (WinLibs, unpacked to C:\WinLibs - a folder without spaces)
 
   Already installed? SKIPPED. The tool first looks at what the PC already has and
   shows its version; only what is missing is installed:
     - Python : skipped if Python 3 is there (an old Python 2 does not count)
     - Java   : skipped if the JDK (javac) is there - Java without javac does not count
-    - C/C++  : skipped if BOTH gcc and g++ are there
+    - C/C++  : skipped if BOTH gcc and g++ are there AND really compile a test program
+               (a GCC that cannot compile - e.g. in C:\Program Files - is replaced)
   If nothing is missing it says so and does not even ask for administrator rights.
 
 How to use (on each lab PC, Windows 10 or 11, 64-bit)

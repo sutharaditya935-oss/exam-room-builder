@@ -195,10 +195,13 @@ SETTING UP LAB PCs (Windows 10 and 11)
   Administrator (right-click Start > Terminal (Admin)) and paste this ONE line
   - it installs Python 3.13, Java JDK 21 and GCC/G++ for all users:
 
-  foreach ($id in 'Python.Python.3.13','EclipseAdoptium.Temurin.21.JDK','BrechtSanders.WinLibs.POSIX.UCRT') { winget install -e --id $id --scope machine --silent --accept-package-agreements --accept-source-agreements }; $g = Get-ChildItem "$env:ProgramFiles\WinGet\Packages" -Recurse -Filter gcc.exe -ErrorAction SilentlyContinue | Where-Object FullName -like '*WinLibs*\mingw64\bin\gcc.exe' | Select-Object -First 1; if ($g) { $p = [Environment]::GetEnvironmentVariable('Path','Machine'); if ($p -notlike "*$($g.DirectoryName)*") { [Environment]::SetEnvironmentVariable('Path', "$p;$($g.DirectoryName)", 'Machine') } }; 'Done - open a NEW window and check:  py --version ; javac -version ; gcc --version ; g++ --version'
+  foreach ($id in 'Python.Python.3.13','EclipseAdoptium.Temurin.21.JDK','BrechtSanders.WinLibs.POSIX.UCRT') { winget install -e --id $id --scope machine --silent --accept-package-agreements --accept-source-agreements }; $g = Get-ChildItem "$env:ProgramFiles\WinGet\Packages" -Recurse -Filter gcc.exe -ErrorAction SilentlyContinue | Where-Object FullName -like '*WinLibs*\mingw64\bin\gcc.exe' | Select-Object -First 1; if ($g) { robocopy (Split-Path $g.DirectoryName) C:\WinLibs\mingw64 /E /NFL /NDL /NJH /NJS | Out-Null; $p = [Environment]::GetEnvironmentVariable('Path','Machine'); [Environment]::SetEnvironmentVariable('Path', 'C:\WinLibs\mingw64\bin;' + (($p -split ';' | Where-Object { $_ -and $_ -notlike '*WinLibs*' }) -join ';'), 'Machine') }; 'Done - open a NEW window and check:  py --version ; javac -version ; gcc --version ; g++ --version'
 
   Windows 10: if "winget" is not found, first install "App Installer" from
   the Microsoft Store. Try one lab PC with a test room before the exam.
+  GCC is copied to C:\WinLibs: this GCC cannot build programs from a folder whose
+  name has a space (C:\Program Files). Without internet: use the lab-setup folder
+  (offline installer on a pen drive, see lab-setup\README.txt).
 
 -------------------------------------------------------------------------------
 LIMITS

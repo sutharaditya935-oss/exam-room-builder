@@ -54,8 +54,29 @@ function Get-Existing {
     $jc = Get-Tool "javac" "-version"
     if ($jc -and $jc.Version -match '^javac \d') { $r.Java = $jc.Version + "   (" + $jc.Path + ")" }
     $gc = Get-Tool "gcc" "--version"; $gp = Get-Tool "g++" "--version"
-    if ($gc -and $gp -and $gc.Version -match 'gcc' -and $gp.Version -match 'g\+\+') { $r.GCC = $gc.Version + "  /  g++ too   (" + (Split-Path $gc.Path) + ")" }
+    if ($gc -and $gp -and $gc.Version -match 'gcc' -and $gp.Version -match 'g\+\+') {
+        # found is not enough: it must really compile and run a C and a C++ program (a GCC in a folder whose
+        # name has a space - e.g. C:\Program Files - cannot link, and is replaced instead of skipped)
+        $why = Test-Gcc $gc.Path $gp.Path
+        if ($why) { $script:GccBroken = (Split-Path $gc.Path) + " - " + $why }
+        else { $r.GCC = $gc.Version + "  /  g++ too   (" + (Split-Path $gc.Path) + ")" }
+    }
     return $r
+}
+# Compile and run a tiny C and C++ program. Returns "" when both work, else what went wrong.
+function Test-Gcc([string]$gcc, [string]$gpp) {
+    $ErrorActionPreference = "Continue"
+    $t = Join-Path $env:TEMP ("gcctest_" + [guid]::NewGuid().ToString("N")); New-Item -ItemType Directory $t | Out-Null
+    try {
+        [IO.File]::WriteAllText("$t\a.c", "#include <stdio.h>`nint main(void){ int a,b; scanf(""%d %d"",&a,&b); printf(""%d\n"",a+b); return 0; }`n")
+        [IO.File]::WriteAllText("$t\b.cpp", "#include <iostream>`nint main(){ int a,b; std::cin>>a>>b; std::cout<<a*b<<std::endl; }`n")
+        [IO.File]::WriteAllText("$t\in.txt", "3 4`r`n")
+        $o = cmd /c ('"' + $gcc + '" "' + $t + '\a.c" -o "' + $t + '\a.exe" 2>&1'); if ($LASTEXITCODE -ne 0) { return ("C does not compile: " + ([string]($o | Where-Object { $_ -match 'error|cannot' } | Select-Object -First 1)).Trim()) }
+        $o = cmd /c ('"' + $gpp + '" "' + $t + '\b.cpp" -o "' + $t + '\b.exe" 2>&1'); if ($LASTEXITCODE -ne 0) { return ("C++ does not compile: " + ([string]($o | Where-Object { $_ -match 'error|cannot' } | Select-Object -First 1)).Trim()) }
+        $c = [string](cmd /c ('"' + $t + '\a.exe" < "' + $t + '\in.txt"')); $cp = [string](cmd /c ('"' + $t + '\b.exe" < "' + $t + '\in.txt"'))
+        if ($c.Trim() -ne "7" -or $cp.Trim() -ne "12") { return "compiled programs do not run correctly" }
+        return ""
+    } finally { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 if ($Verify) {
@@ -112,6 +133,7 @@ $labels = [ordered]@{ Python = "Python"; Java = "Java JDK"; GCC = "GCC / G++" }
 foreach ($k in $labels.Keys) {
     if ($have[$k] -and -not $Force) { Say ("  SKIP     " + $labels[$k].PadRight(10) + " already installed: " + $have[$k]) "Yellow" }
     elseif ($have[$k]) { Say ("  FOUND    " + $labels[$k].PadRight(10) + " " + $have[$k] + "  - installing anyway (-Force)") "Gray" }
+    elseif ($k -eq "GCC" -and $script:GccBroken) { Say ("  BROKEN   " + $labels[$k].PadRight(10) + " found, but it cannot compile: " + $script:GccBroken) "Red"; Say "           -> a working GCC / G++ will be installed in its place" "Gray" }
     else { Say ("  MISSING  " + $labels[$k].PadRight(10) + " will be installed") "Gray" }
 }
 $todo = @($labels.Keys | Where-Object { $Force -or -not $have[$_] })
@@ -137,19 +159,26 @@ if ($todo -contains "Java") {
     if ($p.ExitCode -in 0, 1638, 3010) { Say "  Java: done" "Green" } else { Say ("  Java: installer ended with code " + $p.ExitCode) "Red"; $bad++ }
 }
 
-# 6) GCC / G++ (unpacked to Program Files\WinLibs, its bin folder added to the system PATH)
+# 6) GCC / G++ - unpacked to C:\WinLibs. NOT under "Program Files": this GCC cannot link programs when its
+#    folder name contains a space. Its bin folder goes FIRST in the system PATH, so it is the one used.
 if ($todo -contains "GCC") {
 Say "  Installing GCC / G++ (unpacking, about a minute) ..." "Cyan"
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $dest = Join-Path $env:ProgramFiles "WinLibs"
+    $dest = Join-Path $env:SystemDrive "WinLibs"
     if (Test-Path -LiteralPath (Join-Path $dest "mingw64")) { Remove-Item -LiteralPath (Join-Path $dest "mingw64") -Recurse -Force }
     New-Item -ItemType Directory -Force $dest | Out-Null
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $inst $files.GCC.File), $dest)
     $bin = Join-Path $dest "mingw64\bin"
+    # an older version of this tool put GCC in Program Files\WinLibs (cannot link): remove it
+    $old = Join-Path $env:ProgramFiles "WinLibs"
+    if (Test-Path -LiteralPath $old) { try { Remove-Item -LiteralPath $old -Recurse -Force; Say ("  removed the old, broken copy in " + $old) "Gray" } catch { } }
     $mp = [Environment]::GetEnvironmentVariable("Path", "Machine")
-    if (($mp -split ";") -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", ($mp.TrimEnd(";") + ";" + $bin), "Machine") }
-    Say "  GCC / G++: done" "Green"
+    $keep = @($mp -split ";" | Where-Object { $_ -and ($_.TrimEnd("\") -ne $bin) -and ($_ -notlike "*\WinLibs\mingw64\bin*") })
+    [Environment]::SetEnvironmentVariable("Path", (@($bin) + $keep) -join ";", "Machine")
+    $why = Test-Gcc (Join-Path $bin "gcc.exe") (Join-Path $bin "g++.exe")
+    if ($why) { Say ("  GCC / G++: installed, but the test failed: " + $why) "Red"; $bad++ }
+    else { Say ("  GCC / G++: done (" + $bin + ") - a C and a C++ test program compiled and ran") "Green" }
 } catch { Say ("  GCC / G++: " + $_.Exception.Message) "Red"; $bad++ }
 }
 
