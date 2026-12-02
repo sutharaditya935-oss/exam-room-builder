@@ -1726,8 +1726,13 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
         [System.IO.File]::WriteAllText((Join-Path $studentDir "exam.json"), $examJson, $Utf8NoBom)
         Write-TextFile (Join-Path $studentDir "Start_Exam.bat") @(
             '@echo off',
-            'rem Opens the exam room in a MAXIMIZED PowerShell window.',
-            'rem The classic console window: no tabs or split panes (a terminal tab would be a way out of the exam).', 'start "Exam" /max conhost.exe powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"')
+            'rem Opens the exam room in a MAXIMIZED window - the classic console window (Windows 10 and 11):',
+            'rem no tabs or split panes, a terminal tab would be a way out of the exam.',
+            'if not exist "%SystemRoot%\System32\conhost.exe" goto plain',
+            'start "Exam" /max "%SystemRoot%\System32\conhost.exe" powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"',
+            'goto :eof',
+            ':plain',
+            'start "Exam" /max powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"')
         $ins = @(("=" * 75), ("  " + $script:Exam.Title))
         if ($script:Exam.SubjectCode) { $ins += ("  Subject code " + $script:Exam.SubjectCode) }
         $ins += @(("=" * 75), "",

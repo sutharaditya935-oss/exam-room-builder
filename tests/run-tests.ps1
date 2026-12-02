@@ -92,6 +92,57 @@ Check "the faculty app opens the sealed file" ($u.Ok -and [Text.Encoding]::UTF8.
 $sealed[$sealed.Length - 40] = $sealed[$sealed.Length - 40] -bxor 0xFF; [IO.File]::WriteAllBytes($sp, $sealed)
 Check "a changed (tampered) sealed file is detected" ((Unprotect-Package $sp $rsa).Error -like "TAMPERED*")
 
+# ---------- the exam room on THIS Windows version (runs on the Windows 10 and Windows 11 generation) ----------
+# every piece of Windows helper code the room compiles (console colours, Ctrl+C guard, window lock, focus watcher, program runner)
+$addTypes = @($rast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq "Add-Type" -and ($n.Extent.Text -match "-TypeDefinition|-MemberDefinition") }, $true))
+$compiled = 0; $cerr = ""
+foreach ($c in $addTypes) {
+    $txt = $c.Extent.Text -replace '-ErrorAction\s+\w+', ''
+    $txt = [regex]::Replace($txt, '-Name\s+(\w+)\s+-Namespace\s+(\w+)', { param($m) "-Name " + $m.Groups[1].Value + " -Namespace CiTest" + $m.Groups[2].Value })
+    $txt = $txt -replace 'namespace (ExamVT|ExamRun) \{', 'namespace CiTest$1 {'
+    try { . ([scriptblock]::Create($txt + " -ErrorAction Stop")); $compiled++ } catch { $cerr += $_.Exception.Message + " | " }
+}
+Check ("the room's Windows helper code compiles here (" + $compiled + " of " + $addTypes.Count + " parts)") ($compiled -eq $addTypes.Count -and $compiled -ge 5) $cerr
+# the code check (programs that cheat are not run, honest ones are)
+. ([scriptblock]::Create(($rast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Get-BlockedReason" }, $true)).Extent.Text))
+$scanFile = Join-Path $Out "scan.c"; function AnswerPath($q) { return $scanFile }
+[IO.File]::WriteAllText($scanFile, "#include <stdlib.h>`nint main(){ system(""type notes.txt""); }")
+$b1 = Get-BlockedReason ([pscustomobject]@{ Type = "c"; Label = "Q" })
+[IO.File]::WriteAllText($scanFile, "#include <stdio.h>`nint main(){ int a,b; scanf(""%d %d"",&a,&b); printf(""%d\n"",a+b); return 0; }")
+$b2 = Get-BlockedReason ([pscustomobject]@{ Type = "c"; Label = "Q" })
+Check "a program that runs commands is not run; an honest one is" ([bool]$b1 -and -not $b2) ("cheat: '" + $b1 + "' honest: '" + $b2 + "'")
+# the PC's lock record (registry, current user)
+$rk = "HKCU:\Software\ExamRoomBuilder\Sessions\citest" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+try { New-Item -Path $rk -Force | Out-Null; Set-ItemProperty -LiteralPath $rk -Name Locked -Value "x"; $okReg = ((Get-ItemProperty -LiteralPath $rk).Locked -eq "x") } catch { $okReg = $false }
+Remove-Item -LiteralPath $rk -Recurse -Force -ErrorAction SilentlyContinue
+Check "the PC remembers a lock (registry record works)" $okReg
+# the classic console window can host the room (Start_Exam.bat uses conhost.exe)
+$bat = [IO.File]::ReadAllText((Join-Path $sd "Start_Exam.bat"))
+Check "Start_Exam.bat opens the classic console, with a fallback" ($bat -match 'conhost\.exe' -and $bat -match ':plain')
+$flag = Join-Path $Out "conhost_ok.txt"
+$conhost = Join-Path $env:SystemRoot "System32\conhost.exe"
+if (Test-Path $conhost) {
+    Start-Process $conhost -ArgumentList ("powershell -NoProfile -ExecutionPolicy Bypass -Command ""Set-Content -LiteralPath '" + $flag + "' -Value ok""") | Out-Null
+    for ($i = 0; $i -lt 60 -and -not (Test-Path $flag); $i++) { Start-Sleep -Milliseconds 500 }
+}
+Check "conhost.exe exists and runs PowerShell in a classic console" (Test-Path $flag) $conhost
+# a generated room really STARTS (through its Start_Exam.bat) and waits at the sign-in screen without errors
+$rdir = Join-Path $Out "room_start"; Copy-Item $sd $rdir -Recurse
+$before = @(Get-Process powershell -ErrorAction SilentlyContinue | ForEach-Object Id)
+Start-Process "cmd.exe" -ArgumentList ("/c """ + (Join-Path $rdir "Start_Exam.bat") + """") -WorkingDirectory $rdir -WindowStyle Hidden | Out-Null
+$roomProc = $null
+for ($i = 0; $i -lt 60 -and -not $roomProc; $i++) {
+    Start-Sleep -Milliseconds 500
+    $roomProc = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $before -notcontains $_.ProcessId -and $_.CommandLine -like ("*" + $rdir + "*") } | Select-Object -First 1
+}
+Start-Sleep 6
+$alive = $roomProc -and [bool](Get-Process -Id $roomProc.ProcessId -ErrorAction SilentlyContinue)
+$ready = Test-Path (Join-Path $rdir "Room_Data\answers")
+$errs = Test-Path (Join-Path $rdir "Room_Data\room_errors.log")
+Check "a generated exam room starts on this Windows version and waits for the student" ($alive -and $ready -and -not $errs) ("started: " + [bool]$roomProc + ", still running: " + $alive + ", answers folder: " + $ready + ", errors: " + $errs)
+if ($roomProc) { Stop-Process -Id $roomProc.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep 1
+
 Remove-Item -LiteralPath $Out -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ("RESULT: " + $script:pass + " passed, " + $script:fail + " failed")
 if ($script:fail -gt 0) { exit 1 }
