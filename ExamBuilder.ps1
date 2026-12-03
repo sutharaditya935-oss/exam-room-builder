@@ -1695,10 +1695,19 @@ function Generate-Room {
     try { [void](Build-ExamRoomFiles $studentDir $studentZip $facultyDir $safe) }
     finally { $window.Cursor = $null }
     $script:Dirty = $true; Update-WindowTitle
+    # the exam now holds the key that opens this room's sealed submissions: save it right away, so the key
+    # is never lost by closing the app without saving (Evaluate needs it)
+    $savedMsg = ""
+    if ($script:ProjectPath) { if (Save-Project $false) { $savedMsg = "`r`n`r`nYour exam file was saved (it holds the key that opens the students' submissions):`r`n  " + $script:ProjectPath } }
+    else {
+        [void](Show-Msg "Now save your exam file. It holds the key that opens this room's sealed submissions - without it (or the _FacultyTools folder) they cannot be evaluated." "Information")
+        if (Save-Project $true) { $savedMsg = "`r`n`r`nYour exam file was saved:`r`n  " + $script:ProjectPath }
+        else { $savedMsg = "`r`n`r`nYour exam file is NOT saved - use the exam file in the _FacultyTools folder to evaluate." }
+    }
 
     Set-Status ("Exam room generated in " + $out)
     $r = Show-Msg ("The exam room is ready.`r`n`r`nFOR STUDENTS (copy to the lab PCs):`r`n  " + $studentDir + "`r`n  " + $studentZip +
-                   "`r`n`r`nFOR YOU ONLY (evaluate submissions):`r`n  " + $facultyDir +
+                   "`r`n`r`nFOR YOU ONLY (evaluate submissions):`r`n  " + $facultyDir + $savedMsg +
                    "`r`n`r`nOpen the folder now?") "Information" "YesNo"
     if ($r -eq "Yes") { Start-Process explorer.exe -ArgumentList ('"' + $out + '"') }
 }
@@ -2129,7 +2138,8 @@ $UiStyles
           <TextBlock x:Name="evTitle" Text="Evaluate submissions" Foreground="White" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Button x:Name="evChoose" Style="{StaticResource Ghost}" Tag="&#xE838;" Content="Choose submissions folder"/>
+          <Button x:Name="evChoose" Style="{StaticResource Ghost}" Tag="&#xE8E5;" Content="Choose submissions" ToolTip="Pick a student's .examsub file - every submission in that folder (and its sub-folders) is opened"/>
+          <Button x:Name="evChooseFolder" Style="{StaticResource Ghost}" Tag="&#xE838;" Content="Folder..." ToolTip="Open a whole folder of submissions or collected exam-room folders"/>
           <Button x:Name="evRunAll" Style="{StaticResource Ghost}" Tag="&#xE768;" Content="Run tests for ALL students"/>
         </StackPanel>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -2138,7 +2148,7 @@ $UiStyles
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="18,7"><TextBlock x:Name="evStatus" Foreground="#475569" Text="Choose the folder with the students' sealed .examsub files (or drag it onto this window)."/></Border>
+    <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="18,7"><TextBlock x:Name="evStatus" Foreground="#475569" Text="Click 'Choose submissions' and pick a student's .examsub file - or drag the file or its folder onto this window."/></Border>
     <Grid Margin="16">
       <Grid.ColumnDefinitions><ColumnDefinition x:Name="evLeftCol" Width="610"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <GroupBox Header="Students" Grid.Column="0">
@@ -2626,9 +2636,20 @@ function Send-EvInput {
 function Open-EvFolder([string]$path) {
     $rsa = $null
     $found = Find-SubmissionFiles $path
-    if (@($found | Where-Object { $_.Extension -eq ".examsub" }).Count -gt 0) {
+    $nSealed = @($found | Where-Object { $_.Extension -eq ".examsub" }).Count
+    if ($nSealed -gt 0) {
+        if (-not $script:Exam.KeyPrivate) {
+            # an exam file without its key (e.g. saved before the room was generated): say which file to open
+            Set-EvStatus "This exam file has no key - open the exam file from the exam's _FacultyTools folder."
+            [void](Show-Msg ("Found " + $nSealed + " sealed submission(s), but the exam that is open in the app has no key to open them.`r`n`r`nOpen the exam the room was generated from: in the folder where you generated the exam room, open  <exam>_FacultyTools\<exam>.exam.json  (Open... in the main window), then click 'Evaluate submissions' again.") "Warning")
+            return
+        }
         $rsa = Get-EvKey
-        if (-not $rsa) { Set-EvStatus "The sealed submissions need the faculty password (and this exam's key) to be opened. Choose the folder again and type the password."; return }
+        if (-not $rsa) {
+            Set-EvStatus ("Found " + $nSealed + " sealed submission(s) - they open only with the faculty password. Choose them again and type the password.")
+            [void](Show-Msg ("Found " + $nSealed + " sealed submission(s) in:`r`n  " + $path + "`r`n`r`nThey can be opened only with the faculty password of this exam. Choose them again and type the password.") "Information")
+            return
+        }
     }
     $script:EvWin.Cursor = [System.Windows.Input.Cursors]::Wait
     try {
@@ -2671,7 +2692,7 @@ function Show-EvaluateWindow([string]$StartFolder) {
     $script:EvStart = $StartFolder
     $ew.Add_ContentRendered({ if ($script:EvStart -and (Test-Path -LiteralPath $script:EvStart)) { $f = $script:EvStart; $script:EvStart = $null; Invoke-Safe { Open-EvFolder $f } } })
     $script:EvWin = $ew
-    foreach ($n in @("evTitle","evChoose","evRunAll","evSave","evCsv","evStatus","evStudents","evStudentBox","evInfo","evRunOne","evParts",
+    foreach ($n in @("evTitle","evChoose","evChooseFolder","evRunAll","evSave","evCsv","evStatus","evStudents","evStudentBox","evInfo","evRunOne","evParts",
                      "evAnswerLbl","evAnswer","evTests","evMarks","evMax","evUseSuggested","evRemark",
                      "evRunCode","evRunGap","evRunCol","evGutterScroll","evGutter","evErrBar","evNextErr","evErrText","evRunPane","evRunChip",
                      "evLeftCol","evRunState","evRunHide","evRunStop","evRunAgain","evRunEof","evRunInput","evRunOut")) {
@@ -2704,7 +2725,19 @@ function Show-EvaluateWindow([string]$StartFolder) {
     $script:EvList = New-Object System.Collections.ArrayList
     $script:EvFolder = $null; $script:EvLoading = $false; $script:EvDirty = $false; $script:EvRsa = $null
 
+    # pick a FILE (the student's .examsub is visible here - a folder picker shows no files): its whole
+    # folder, sub-folders included, is opened
     $evChoose.Add_Click({ Invoke-Safe {
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = "Choose a student's sealed submission (.examsub) - all submissions in that folder are opened"
+        $dlg.Filter = "Sealed submissions (*.examsub)|*.examsub|Older submissions (*_submission.zip)|*_submission.zip|All files (*.*)|*.*"
+        $dlg.Multiselect = $true
+        if ($script:EvFolder -and (Test-Path -LiteralPath $script:EvFolder)) { $dlg.InitialDirectory = $script:EvFolder }
+        elseif ($script:ProjectPath) { $dlg.InitialDirectory = Split-Path $script:ProjectPath -Parent }
+        if ($dlg.ShowDialog($script:EvWin) -ne $true) { return }
+        Open-EvFolder (Split-Path $dlg.FileNames[0] -Parent)
+    } })
+    $evChooseFolder.Add_Click({ Invoke-Safe {
         $start = $null
         if ($script:EvFolder) { $start = $script:EvFolder } elseif ($script:ProjectPath) { $start = Split-Path $script:ProjectPath -Parent }
         $f = Select-Folder "Choose the folder with the students' sealed .examsub files (or their exam-room folders)" $start $script:EvWin
