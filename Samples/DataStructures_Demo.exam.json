@@ -1,0 +1,53 @@
+{
+    "Format":  "ExamRoomBuilder/1",
+    "Title":  "Data Structures - Practice Exam (demo)",
+    "SubjectCode":  "BET2CS13304",
+    "Institution":  "Gyanmanjari Innovative University",
+    "FacultyPasswordHash":  "8f4e9ba0cae166f14cf97cd7243f23dcba14e79ed16f52fcf56f599c3466f87a",
+    "MaxExits":  3,
+    "Questions":  [
+                      {
+                          "Title":  "Count even and odd nodes in a singly linked list",
+                          "Type":  "java",
+                          "Marks":  10,
+                          "CO":  "CO1",
+                          "Bloom":  "Apply",
+                          "Text":  "Complete Q1_LinkedList.java so that it counts how many nodes of the singly linked list hold an EVEN value and how many hold an ODD value, and prints both.\r\n(The starter already builds the list from an array; fill in the TODO. You may also rewrite the whole program yourself.)",
+                          "Starter":  "public class Q1_LinkedList {\n    static class Node { int data; Node next; Node(int d){ data = d; } }\n\n    public static void main(String[] args) {\n        int[] vals = { 12, 7, 4, 9, 20, 15, 8, 3, 6, 11 };\n\n        // build a singly linked list from the array\n        Node head = null;\n        for (int i = vals.length - 1; i \u003e= 0; i--) {\n            Node t = new Node(vals[i]);\n            t.next = head;\n            head = t;\n        }\n\n        int even = 0, odd = 0;\n        Node cur = head;\n        while (cur != null) {\n            // TODO: if cur.data is EVEN do even++, otherwise do odd++\n\n            cur = cur.next;\n        }\n\n        System.out.println(\"even = \" + even + \", odd = \" + odd);\n    }\n}",
+                          "Tests":  [
+                                        {
+                                            "Input":  "",
+                                            "Expected":  "even = 5, odd = 5"
+                                        }
+                                    ]
+                      },
+                      {
+                          "Title":  "Bubble sort an array and print the number of swaps",
+                          "Type":  "java",
+                          "Marks":  10,
+                          "CO":  "CO3",
+                          "Bloom":  "Apply",
+                          "Text":  "Complete Q2_BubbleSort.java so that it sorts the array using BUBBLE SORT, then prints the sorted array and the total number of swaps performed.\r\n(Fill in the TODO, or rewrite the whole program yourself.)",
+                          "Starter":  "public class Q2_BubbleSort {\n    public static void main(String[] args) {\n        int[] a = { 29, 10, 14, 37, 13, 8, 25, 3, 19, 42 };\n        int n = a.length;\n\n        int swaps = 0;\n        // TODO: implement bubble sort on a[]; count each swap in the variable \u0027swaps\u0027\n\n        System.out.print(\"sorted: \");\n        for (int x : a) System.out.print(x + \" \");\n        System.out.println();\n        System.out.println(\"swaps = \" + swaps);\n    }\n}",
+                          "Tests":  [
+                                        {
+                                            "Input":  "",
+                                            "Expected":  "sorted: 3 8 10 13 14 19 25 29 37 42\r\nswaps = 22"
+                                        }
+                                    ]
+                      },
+                      {
+                          "Title":  "Explain the time complexity of bubble sort",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO3",
+                          "Bloom":  "Understand",
+                          "Text":  "Explain the best-case and worst-case time complexity of bubble sort, and when each case happens.",
+                          "Starter":  "Best case:\r\n\r\nWorst case:\r\n",
+                          "Tests":  [
+
+                                    ]
+                      }
+                  ],
+    "LastGenerated":  null
+}

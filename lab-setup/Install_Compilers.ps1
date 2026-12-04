@@ -1,10 +1,10 @@
 param([switch]$Check, [switch]$Verify, [switch]$Force)
-# Offline setup of a lab PC for Exam Room Builder: Python 3.13, Java JDK 21 (Eclipse Temurin), GCC/G++ (WinLibs).
+# Offline setup of a lab PC for Exam Room Builder: Python 3.13, Java JDK 21 (Eclipse Temurin), GCC/G++ (WinLibs), SQLite.
 # Run "Install_Compilers.bat" (it asks for administrator rights). No internet needed.
 # What is already installed and usable is SKIPPED (its version is shown); only what is missing is installed.
 #   -Check  : change nothing - only verify the installers and test the C/C++ compiler from a temporary folder.
-#   -Verify : change nothing - only show whether py, javac, java, gcc and g++ are installed and working.
-#   -Force  : install all three even if they are already there.
+#   -Verify : change nothing - only show whether py, javac, java, gcc, g++ and sqlite3 are installed and working.
+#   -Force  : install everything even if it is already there.
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $inst = Join-Path $here "installers"
@@ -12,10 +12,11 @@ $files = [ordered]@{
     Python = @{ File = "python-3.13.17-amd64.exe"; Sha = "5DA012101BA2E17113A9A1CD901E9CE1441086F2B7ECB5DE06EC94163899A190" }
     Java   = @{ File = "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi"; Sha = "24742E4539F122F0427E33B195C96C93A5369DA1F5DA95F642825CE3813FF815" }
     GCC    = @{ File = "winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip"; Sha = "3C69305081E4A647144339A936244FCF7D3D9E558319E1AD7BE2CD2886D4B6A1" }
+    SQLite = @{ File = "sqlite-tools-win-x64-3540100.zip"; Sha = "FB20997ADE5583A5FBF1E36DB7BC3C82C9416B3F314F16961E1572AA4E49487D" }
 }
 function Say([string]$t, [string]$c = "Gray") { Write-Host $t -ForegroundColor $c }
 $bad = 0
-Say ""; Say "  Exam Room Builder - lab PC setup (Python, Java JDK, GCC/G++)" "Cyan"; Say ""
+Say ""; Say "  Exam Room Builder - lab PC setup (Python, Java JDK, GCC/G++, SQLite)" "Cyan"; Say ""
 
 # What a NEW window will find. Versions are read through cmd: some tools (java -version) print to the error
 # channel, which Windows PowerShell would otherwise treat as an error.
@@ -24,7 +25,7 @@ function Show-Tools {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
     $missing = 0
     Say "  Check:" "Cyan"
-    foreach ($t in @(@("py", "--version"), @("javac", "-version"), @("java", "-version"), @("gcc", "--version"), @("g++", "--version"))) {
+    foreach ($t in @(@("py", "--version"), @("javac", "-version"), @("java", "-version"), @("gcc", "--version"), @("g++", "--version"), @("sqlite3", "--version"))) {
         $cmd = Get-Command $t[0] -CommandType Application -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1
         if ($cmd) {
             $v = [string](cmd /c ('"' + $cmd.Source + '" ' + $t[1] + ' 2>&1') | Select-Object -First 1)
@@ -46,7 +47,9 @@ function Get-Tool([string]$name, [string]$verArg) {
 function Get-Existing {
     $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
     if ($env:EXAMSETUP_TEST_PATH) { $env:Path = $env:EXAMSETUP_TEST_PATH }     # tests only: pretend this is the PATH
-    $r = @{ Python = $null; Java = $null; GCC = $null }
+    $r = @{ Python = $null; Java = $null; GCC = $null; SQLite = $null }
+    $sq = Get-Tool "sqlite3" "--version"
+    if ($sq -and $sq.Version -match '^3\.(\d+)' -and [int]$Matches[1] -ge 37) { $r.SQLite = "SQLite " + ($sq.Version -split ' ')[0] + "   (" + $sq.Path + ")" }   # 3.37+ has the safe mode the exam room needs
     foreach ($n in "py", "python", "python3") {
         $t = Get-Tool $n "--version"
         if ($t -and $t.Version -match '^Python 3\.') { $r.Python = $t.Version + "   (" + $t.Path + ")"; break }
@@ -120,6 +123,14 @@ if ($Check) {
         Say ("  (check) " + [string](cmd /c ('"' + $gcc + '" --version 2>&1') | Select-Object -First 1)) "Gray"
         if ("$c".Trim() -eq "7" -and "$cp".Trim() -eq "12") { Say "  (check) C and C++ programs compile and run: OK" "Green" } else { Say ("  (check) compiler test FAILED (C gave '" + $c + "', C++ gave '" + $cp + "')") "Red"; exit 1 }
     } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    # SQLite: unpack to a temporary folder and run a query in safe mode (as the exam room does)
+    $tmp = Join-Path $env:TEMP ("sqlite_check_" + [guid]::NewGuid().ToString("N")); New-Item -ItemType Directory $tmp | Out-Null
+    try {
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $inst $files.SQLite.File), $tmp)
+        [IO.File]::WriteAllText("$tmp\q.sql", "CREATE TABLE t(n NUMBER); INSERT INTO t VALUES (20); INSERT INTO t VALUES (22); SELECT SUM(n) FROM t;`n")
+        $s = [string](cmd /c ('"' + $tmp + '\sqlite3.exe" -safe -batch :memory: < "' + $tmp + '\q.sql" 2>&1'))
+        if ($s.Trim() -eq "42") { Say ("  (check) SQLite " + ([string](cmd /c ('"' + $tmp + '\sqlite3.exe" --version')) -split ' ')[0] + " runs SQL in safe mode: OK") "Green" } else { Say ("  (check) SQLite test FAILED (gave '" + $s + "')") "Red"; exit 1 }
+    } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
     $sigP = (Get-AuthenticodeSignature (Join-Path $inst $files.Python.File)); $sigJ = (Get-AuthenticodeSignature (Join-Path $inst $files.Java.File))
     Say ("  (check) Python installer signed by: " + $sigP.SignerCertificate.Subject.Split(",")[0] + "  [" + $sigP.Status + "]") "Gray"
     Say ("  (check) Java installer signed by:   " + $sigJ.SignerCertificate.Subject.Split(",")[0] + "  [" + $sigJ.Status + "]") "Gray"
@@ -129,7 +140,7 @@ if ($Check) {
 # 2) what is already installed: skipped, its version shown
 $have = Get-Existing
 Say ""; Say "  Already on this PC:" "Cyan"
-$labels = [ordered]@{ Python = "Python"; Java = "Java JDK"; GCC = "GCC / G++" }
+$labels = [ordered]@{ Python = "Python"; Java = "Java JDK"; GCC = "GCC / G++"; SQLite = "SQLite" }
 foreach ($k in $labels.Keys) {
     if ($have[$k] -and -not $Force) { Say ("  SKIP     " + $labels[$k].PadRight(10) + " already installed: " + $have[$k]) "Yellow" }
     elseif ($have[$k]) { Say ("  FOUND    " + $labels[$k].PadRight(10) + " " + $have[$k] + "  - installing anyway (-Force)") "Gray" }
@@ -182,7 +193,26 @@ try {
 } catch { Say ("  GCC / G++: " + $_.Exception.Message) "Red"; $bad++ }
 }
 
-# 7) check: what a NEW window will find
+# 7) SQLite (for SQL questions) - one small program, unpacked to C:\ExamTools\SQLite and added to the system PATH
+if ($todo -contains "SQLite") {
+    Say "  Installing SQLite ..." "Cyan"
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $dest = Join-Path $env:SystemDrive "ExamTools\SQLite"
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        New-Item -ItemType Directory -Force $dest | Out-Null
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $inst $files.SQLite.File), $dest)
+        $mp = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $keep = @($mp -split ";" | Where-Object { $_ -and ($_.TrimEnd("\") -ne $dest) })
+        [Environment]::SetEnvironmentVariable("Path", (@($keep) + $dest) -join ";", "Machine")
+        [IO.File]::WriteAllText("$env:TEMP\sqlite_setup_test.sql", "SELECT 6*7;`n")
+        $s = [string](cmd /c ('"' + $dest + '\sqlite3.exe" -safe -batch :memory: < "' + $env:TEMP + '\sqlite_setup_test.sql" 2>&1'))
+        Remove-Item "$env:TEMP\sqlite_setup_test.sql" -ErrorAction SilentlyContinue
+        if ($s.Trim() -eq "42") { Say ("  SQLite: done (" + $dest + ") - a test query ran") "Green" } else { Say ("  SQLite: installed, but the test query failed: " + $s) "Red"; $bad++ }
+    } catch { Say ("  SQLite: " + $_.Exception.Message) "Red"; $bad++ }
+}
+
+# 8) check: what a NEW window will find
 Say ""
 $bad += (Show-Tools)
 Say ""

@@ -27,11 +27,35 @@ Works on Windows 10/11 as it is - nothing to install.
     + Add question, Remove, Up / Down to change the order.
 
   Question editor (right)
-    Title, answer type (Java, C, C++, Python or Theory/text), marks, CO,
+    Title, answer type (Java, C, C++, Python, SQL or Theory/text), marks, CO,
     Bloom level, the question text, and the starter code the student's
     answer file begins with.
       Java: the starter code must contain  public class Name  (the default
       starter code does). Each Java question needs its own class name.
+      SQL (Oracle-style, runs in SQLite - lab-setup installs it): two more boxes
+        appear on the right.
+        "Tables + sample data": your CREATE TABLE / INSERT script. It is loaded
+          before the student's SQL every time it runs (always a fresh copy), so
+          a student can SELECT, UPDATE or DELETE freely. Describe the tables in
+          the question text - students do not see this script.
+        "Correct answer": your SQL. Auto-checking compares the student's output
+          with your answer's output on the same tables - no expected output to
+          type. For INSERT / UPDATE / CREATE questions add test rows with a
+          check query (e.g. SELECT COUNT(*) FROM patient) - it runs after the
+          student's SQL and its output must match your answer's.
+        Oracle style works: VARCHAR2, NUMBER(p,s), DATE, DESC table, FROM dual,
+          USER_TABLES / ALL_TABLES / TAB, MINUS, SYSDATE, COMMIT, ROLLBACK,
+          SAVEPOINT / ROLLBACK TO, SQL*Plus lines (SET SERVEROUTPUT ON, /).
+          Constraints (PRIMARY KEY, FOREIGN KEY, NOT NULL, UNIQUE, CHECK), joins
+          (inner, left, right, full, self), subqueries, EXISTS, UNION, INTERSECT,
+          GROUP BY / HAVING, views, indexes, upper/lower/substr/instr/replace/
+          round/trunc/ceil/power/mod/sqrt all work.
+        NOT available: PL/SQL blocks, procedures, functions, packages, triggers
+          with PL/SQL bodies, sequences, synonyms, ANY / ALL, users and GRANT,
+          and Oracle's date functions (ADD_MONTHS, MONTHS_BETWEEN, NEXT_DAY,
+          TO_CHAR, TO_DATE). Do not ask questions that need them.
+        Your tables script and correct answer are checked for SQL errors when
+        you generate the exam room.
     Picture (optional): "Add image..." attaches a PNG or JPG (max 4 MB) to the
       question - e.g. "study the picture and write an essay on it". The picture
       is printed under the question on the question paper, and students open
@@ -143,6 +167,23 @@ Works on Windows 10/11 as it is - nothing to install.
   - Faculty "collect now": in the room press F (or X on the lock screen), type
     the faculty password, then REMOVE - the answers so far are sealed and the
     room is removed. Use it for a student who does not submit.
+  - EXAM FILES ARE SEALED: the room program carries the fingerprint of its
+    exam.json. If a student changes exam.json (e.g. puts in their own unlock
+    password, allows more window exits, removes the submission key) the room
+    REFUSES to start and writes the attempt into the faculty log - it still
+    shows at evaluation even if the original file is put back. exam.json holds
+    only a salted, slow (PBKDF2) value of the faculty password, so the password
+    cannot be guessed from it. Evaluate also flags a changed room program and a
+    plain (unsealed) zip handed in instead of the sealed .examsub.
+    Rooms generated BEFORE this version are not sealed - generate them again.
+  - EXAM START CODE (optional - tick "Start code" next to "Lock after"): the
+    questions in the student room are ENCRYPTED, so nobody can read them from
+    exam.json before the exam, even with the room zip in hand. Generating the
+    room shows a code like  7KQ4-M2XP  (also in _FacultyTools\START_CODE.txt and
+    in your exam file). Announce it when the exam STARTS - e.g. write it on the
+    board. The room asks for it once per PC (small letters and spaces are fine);
+    a restart on the same PC does not ask again. More than 5 wrong codes before
+    the right one are noted in the faculty log. Generating again makes a NEW code.
 
 -------------------------------------------------------------------------------
 4. EVALUATE (in the app - recommended)

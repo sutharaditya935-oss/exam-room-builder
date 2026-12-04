@@ -11,6 +11,7 @@ param([switch]$Faculty)
 # ---- locations ----
 if ($PSScriptRoot) { $ScriptDir = $PSScriptRoot } else { $ScriptDir = (Get-Location).Path }
 $ExamFile  = Join-Path $ScriptDir "exam.json"
+$ExamSeal  = ""        # SEAL: filled in by Exam Room Builder when it generates the room (SHA-256 of exam.json)
 $Room      = Join-Path $ScriptDir "Room_Data"
 $AnsDir    = Join-Path $Room "answers"
 $SubDir    = Join-Path $Room "SUBMISSION"
@@ -39,6 +40,87 @@ namespace ExamVT {
         private static readonly Handler Swallow = delegate (uint type) { if (type == 0 || type == 1) { Pressed = true; return true; } return false; };
         public static bool On()  { Pressed = false; return SetConsoleCtrlHandler(Swallow, true); }
         public static bool Off() { return SetConsoleCtrlHandler(Swallow, false); }
+    }
+}
+'@ } catch { }
+    # Clipboard guard (students only, started when the exam begins):
+    #  - Win+V (clipboard history) and Win+. / Win+; (emoji panel with its clipboard tab) are swallowed by a
+    #    keyboard hook: the panel does not take the focus away, so the window watcher would never notice it
+    #  - anything that lands on the clipboard from OUTSIDE the exam (phone / cloud clipboard sync, another
+    #    program) is emptied within ~25 ms, before it can be pasted; copying inside the exam window still works
+    try { Add-Type -ErrorAction Stop -TypeDefinition @'
+namespace ExamVT {
+    using System; using System.Threading; using System.Runtime.InteropServices;
+    public static class KeyGuard {
+        delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+        [StructLayout(LayoutKind.Sequential)] struct KBD { public uint vk; public uint scan; public uint flags; public uint time; public IntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint msg; public IntPtr w; public IntPtr l; public uint time; public int x; public int y; }
+        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+        [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+        [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+        [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")] static extern int CountClipboardFormats();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr h);
+        [DllImport("user32.dll")] static extern bool EmptyClipboard();
+        [DllImport("user32.dll")] static extern bool CloseClipboard();
+        static HookProc keep; static IntPtr hook = IntPtr.Zero; static bool lwin, rwin;
+        static uint[] allowed = new uint[0];
+        public static volatile int Blocked;            // Win+V / Win+. / Win+; presses swallowed
+        public static volatile int Removed;            // clipboard contents from outside the exam that were emptied
+        public static volatile uint LastFromPid;       // who put the last removed content there (0 = no owner window)
+        public static volatile bool HookOn, ClipOn;
+        public static void Start(uint[] allowedPids) {
+            allowed = allowedPids ?? new uint[0];
+            if (!HookOn) {
+                Thread t = new Thread(() => {
+                    keep = Proc;
+                    hook = SetWindowsHookEx(13, keep, GetModuleHandle(null), 0);   // WH_KEYBOARD_LL
+                    if (hook == IntPtr.Zero) return;
+                    HookOn = true;
+                    MSG m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+                });
+                t.IsBackground = true; t.Start();
+                for (int i = 0; i < 40 && !HookOn; i++) Thread.Sleep(25);
+            }
+            if (!ClipOn) {
+                ClipOn = true;
+                Thread c = new Thread(() => {
+                    uint last = GetClipboardSequenceNumber();
+                    while (true) {
+                        Thread.Sleep(25);
+                        try {
+                            uint s = GetClipboardSequenceNumber();
+                            if (s == last) continue;
+                            last = s;
+                            if (CountClipboardFormats() == 0) continue;            // emptied: nothing to paste
+                            uint p = 0; IntPtr o = GetClipboardOwner(); if (o != IntPtr.Zero) GetWindowThreadProcessId(o, out p);
+                            if (p != 0 && Array.IndexOf(allowed, p) >= 0) continue;  // copied inside the exam window
+                            for (int i = 0; i < 10; i++) { if (OpenClipboard(IntPtr.Zero)) { EmptyClipboard(); CloseClipboard(); break; } Thread.Sleep(10); }
+                            LastFromPid = p; Removed++;
+                            last = GetClipboardSequenceNumber();
+                        } catch { }
+                    }
+                });
+                c.IsBackground = true; c.Start();
+            }
+        }
+        static IntPtr Proc(int code, IntPtr w, IntPtr l) {
+            if (code >= 0) {
+                KBD k = (KBD)Marshal.PtrToStructure(l, typeof(KBD));
+                int m = w.ToInt32(); bool down = (m == 0x100 || m == 0x104), up = (m == 0x101 || m == 0x105);
+                if (k.vk == 0x5B) { if (down) lwin = true; if (up) lwin = false; }
+                if (k.vk == 0x5C) { if (down) rwin = true; if (up) rwin = false; }
+                if ((lwin || rwin) && (k.vk == 0x56 || k.vk == 0xBE || k.vk == 0xBA)) {     // V, period, semicolon
+                    if (down) { Blocked++; keybd_event(0xE8, 0, 0, IntPtr.Zero); keybd_event(0xE8, 0, 2, IntPtr.Zero); }   // releasing Win must not open Start
+                    return new IntPtr(1);
+                }
+            }
+            return CallNextHookEx(hook, code, w, l);
+        }
     }
 }
 '@ } catch { }
@@ -114,6 +196,17 @@ $Exam = $null
 try { $Exam = [System.IO.File]::ReadAllText($ExamFile) | ConvertFrom-Json } catch { }
 if (-not $Exam) { Fail-Start "exam.json could not be read (the file may be damaged)." }
 $ExamSha256  = (Get-FileHash -Algorithm SHA256 -LiteralPath $ExamFile).Hash.ToLower()
+# The seal: exam.json must be exactly the file the faculty generated (password, exits allowed, questions,
+# submission key). A changed exam.json is refused, and the attempt is written to the faculty log -
+# so it shows in the submission even if the original file is put back later.
+if ($ExamSeal -and $ExamSha256 -ne $ExamSeal) {
+    try {
+        if (-not (Test-Path -LiteralPath $Room)) { New-Item -ItemType Directory -Force -Path $Room | Out-Null }
+        Add-Content -LiteralPath (Join-Path $Room "focus_violations.log") -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  NOTICE: exam.json had been CHANGED on this PC - the exam room refused to start (fingerprint " + $ExamSha256.Substring(0, 12) + ")")
+    } catch { }
+    Fail-Start "exam.json was CHANGED on this PC, so the exam cannot start. Changing exam files is not allowed - this attempt has been recorded for the faculty."
+}
+$RoomSha256 = ""; try { $RoomSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $ScriptDir "ExamRoom.ps1")).Hash.ToLower() } catch { }
 $FacultyHash = [string]$Exam.FacultyPasswordHash
 # public (lock-only) key of this exam: submissions are sealed with it. Older rooms have none -> plain zip.
 $SubmissionKey = [string]$Exam.SubmissionKey
@@ -127,11 +220,187 @@ $LangInfo = @{
     c      = @{ Name = "C";      Ext = ".c" }
     cpp    = @{ Name = "C++";    Ext = ".cpp" }
     python = @{ Name = "Python"; Ext = ".py" }
+    sql    = @{ Name = "SQL";    Ext = ".sql" }
+    oracle = @{ Name = "Oracle SQL/PLSQL"; Ext = ".sql" }
     text   = @{ Name = "Theory"; Ext = ".txt" }
+}
+# ---- SQL (SQLite) with an Oracle-style layer: shared by ExamBuilder.ps1 and ExamRoom.ps1 ----
+# The student writes Oracle-style SQL; before it runs in SQLite (safe mode, in-memory database):
+#  - DUAL, USER_TABLES, ALL_TABLES, TAB, USER_VIEWS exist (temporary views, invisible to the student's tables)
+#  - DESC / DESCRIBE table     -> the table's columns
+#  - MINUS                     -> EXCEPT
+#  - SYSDATE                   -> CURRENT_DATE
+#  - COMMIT / ROLLBACK         -> work like Oracle (there is always an open transaction)
+#  - SQL*Plus-only lines (/, SET SERVEROUTPUT ..., SET LINESIZE ..., CLEAR SCREEN, SPOOL, COLUMN ... FORMAT) are ignored
+$SqlPrelude = @'
+PRAGMA foreign_keys = ON;
+CREATE TEMP VIEW dual AS SELECT 'X' AS dummy;
+CREATE TEMP VIEW user_tables AS SELECT upper(name) AS table_name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%';
+CREATE TEMP VIEW all_tables AS SELECT 'STUDENT' AS owner, table_name FROM user_tables;
+CREATE TEMP VIEW tab AS SELECT table_name AS tname, 'TABLE' AS tabtype FROM user_tables;
+CREATE TEMP VIEW user_views AS SELECT upper(name) AS view_name, sql AS text FROM main.sqlite_master WHERE type = 'view';
+BEGIN;
+'@
+function Convert-OracleSql([string]$sql) {
+    if (-not $sql) { return "" }
+    $sql = $sql -replace "`r", ""
+    # code / 'string' / -- comment / /* comment */ : change only the code parts
+    $parts = [regex]::Split($sql, "('(?:[^']|'')*'|--[^\n]*|/\*[\s\S]*?\*/)")
+    for ($i = 0; $i -lt $parts.Count; $i += 2) {
+        $c = $parts[$i]
+        $c = [regex]::Replace($c, '(?im)^[ \t]*/[ \t]*$', '')
+        $c = [regex]::Replace($c, '(?im)^[ \t]*(SET[ \t]+(SERVEROUTPUT|LINESIZE|PAGESIZE|ECHO|FEEDBACK|VERIFY|HEADING|TIMING)\b|CLEAR[ \t]+SCREEN|SPOOL\b|COLUMN[ \t]+\w+[ \t]+FORMAT\b|TTITLE\b|BTITLE\b).*$', '')
+        $c = [regex]::Replace($c, '(?im)^([ \t]*)DESC(?:RIBE)?[ \t]+([A-Za-z_][\w$#]*)[ \t]*;?[ \t]*$', {
+            param($m)
+            $t = $m.Groups[2].Value
+            $m.Groups[1].Value + "SELECT name AS ""Name"", CASE WHEN ""notnull"" = 1 OR pk > 0 THEN 'NOT NULL' ELSE '' END AS ""Null?"", upper(type) AS ""Type"" FROM pragma_table_info('" + $t + "');"
+        })
+        $c = [regex]::Replace($c, '(?i)\bMINUS\b', 'EXCEPT')
+        $c = [regex]::Replace($c, '(?i)\bSYSDATE\b', 'CURRENT_DATE')
+        $c = [regex]::Replace($c, '(?i)\b(?:BEGIN|START)[ \t]+TRANSACTION\b[ \t]*;', 'COMMIT; BEGIN;')
+        $c = [regex]::Replace($c, '(?i)\bCOMMIT(?:[ \t]+WORK)?[ \t]*;', 'COMMIT; BEGIN;')
+        $c = [regex]::Replace($c, '(?i)\bROLLBACK(?:[ \t]+WORK)?[ \t]*;', 'ROLLBACK; BEGIN;')
+        $parts[$i] = $c
+    }
+    return ($parts -join "")
+}
+# The full script SQLite reads: the Oracle layer, the question's tables + sample data, the answer, a test's check query.
+function Get-SqlScript([string]$setup, [string]$answer, [string]$check) {
+    $s = $SqlPrelude + "`n"
+    if ($setup)  { $s += (Convert-OracleSql $setup) + "`n;`n" }
+    $s += (Convert-OracleSql $answer) + "`n;`n"
+    if ($check)  { $s += (Convert-OracleSql $check) + "`n" }
+    return $s
+}
+# SQLite reports "line N" of that whole script: turn it into the line of the student's answer.
+function Get-SqlAnswerOffset([string]$setup) {
+    $n = @(($SqlPrelude + "`n") -split "`n").Count - 1
+    if ($setup) { $n += @(((Convert-OracleSql $setup) + "`n;`n") -split "`n").Count - 1 }
+    return $n
+}
+function Convert-SqlMessage([string]$text, [int]$offset) {
+    return [regex]::Replace([string]$text, '(?i)\b(near |)line (\d+)', {
+        param($m)
+        $n = [int]$m.Groups[2].Value - $offset
+        if ($n -ge 1) { $m.Groups[1].Value + "line " + $n } else { $m.Groups[1].Value + "line " + $m.Groups[2].Value + " (question's tables)" }
+    })
+}
+# sqlite3.exe: on PATH, or where the lab setup puts it (works even when an installer broke PATH)
+function Find-Sqlite {
+    $c = Get-Command "sqlite3" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    foreach ($p in @((Join-Path $env:SystemDrive "ExamTools\SQLite\sqlite3.exe"), (Join-Path $env:ProgramFiles "SQLite\sqlite3.exe"))) { if (Test-Path -LiteralPath $p) { return $p } }
+    return $null
+}
+$SqliteArgsTest = "-safe -batch -list -noheader :memory:"       # tests compare this plain output
+$SqliteArgsShow = "-safe -batch -table -header :memory:"        # what students and faculty see when they run
+
+# ---- Oracle SQL / PL/SQL on real Oracle Database XE (shared by ExamBuilder.ps1 and ExamRoom.ps1) ----
+# The student writes REAL Oracle SQL / PL/SQL. It runs through sqlplus as a LIMITED local sandbox user
+# (EXAM_USER) that can only create objects in its own schema - it cannot read other schemas, create users,
+# or touch the PC (sqlplus restriction level 3 blocks HOST/SPOOL/EDIT/SAVE). Every run first wipes the
+# sandbox schema (so runs are independent), then loads the question's tables (setup), the answer, a check.
+$OracleUser    = "EXAM_USER"
+$OraclePw      = "ExamBox#2026"
+$OracleConnect = "//localhost:1521/XEPDB1"
+$OracleReset = @'
+set serveroutput off
+begin
+  for r in (select object_name, object_type from user_objects
+            where object_type in ('TABLE','VIEW','SEQUENCE','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','TYPE','SYNONYM','MATERIALIZED VIEW')) loop
+    begin
+      if r.object_type = 'TABLE' then execute immediate 'drop table "'||r.object_name||'" cascade constraints purge';
+      else execute immediate 'drop '||r.object_type||' "'||r.object_name||'"';
+      end if;
+    exception when others then null;
+    end;
+  end loop;
+end;
+/
+purge recyclebin;
+'@
+function Find-Sqlplus {
+    $c = Get-Command "sqlplus" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    if ($env:ORACLE_HOME -and (Test-Path -LiteralPath (Join-Path $env:ORACLE_HOME "bin\sqlplus.exe"))) { return (Join-Path $env:ORACLE_HOME "bin\sqlplus.exe") }
+    foreach ($g in @("$env:SystemDrive\app\*\product\*\dbhome*\bin\sqlplus.exe", "${env:ProgramFiles}\Oracle\*\bin\sqlplus.exe")) {
+        $hit = @(Get-Item -Path $g -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if ($hit.Count) { return $hit[0].FullName }
+    }
+    return $null
+}
+function Get-OracleScript([string]$setup, [string]$answer, [string]$check, [bool]$forShow) {
+    if ($forShow) { $fmt = "set heading on feedback on pagesize 100 linesize 200" }
+    else { $fmt = "set heading off feedback off pagesize 0 linesize 1000 trimspool on" }
+    $s = "set define off`nwhenever sqlerror continue`nset feedback off heading off`n"
+    $s += $OracleReset + "`n"
+    if ($setup)  { $s += "`n" + ([string]$setup).TrimEnd() + "`n" }      # load the tables silently (feedback still off)
+    $s += $fmt + "`nset serveroutput on size unlimited`n"               # now format, and show only the student's own output
+    if ($answer) { $s += "`n" + ([string]$answer).TrimEnd() + "`n" }
+    if ($check)  { $s += "`n" + ([string]$check).TrimEnd() + "`n" }
+    $s += "`nexit`n"
+    return $s
+}
+function Invoke-Oracle([string]$exe, [string]$setup, [string]$answer, [string]$check, [bool]$forShow) {
+    $script = Get-OracleScript $setup $answer $check $forShow
+    $r = Invoke-Program $exe ("-S -L -R 3 " + $OracleUser + "/" + $OraclePw + "@" + $OracleConnect) $env:TEMP $script 40
+    $errLines = @(($r.Out -split "`r?`n") | Where-Object { $_ -match '^\s*(ORA|PLS|SP2)-\d' })
+    if ($errLines.Count) { $r.Err = (($errLines -join "`n") + "`n" + [string]$r.Err).Trim() }
+    $cm = [regex]::Match([string]$r.Out + " " + [string]$r.Err, 'ORA-(12541|12514|12154|12505|12528|12560|01017|28000|01034|12570|03113|03114)|TNS-\d+')
+    $r.Connected = (-not $cm.Success); $r.ConnectMsg = $cm.Value
+    return $r
+}
+
+# ---- EXAM START CODE: the questions are encrypted until the faculty announces the code in the hall ----
+function Open-LockedQuestions($lk, [byte[]]$master) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $encKey = $sha.ComputeHash([byte[]]([System.Text.Encoding]::ASCII.GetBytes("enc") + $master))
+    $macKey = $sha.ComputeHash([byte[]]([System.Text.Encoding]::ASCII.GetBytes("mac") + $master))
+    $iv = [Convert]::FromBase64String([string]$lk.IV); $data = [Convert]::FromBase64String([string]$lk.Data)
+    $mac = [Convert]::ToBase64String(([System.Security.Cryptography.HMACSHA256]::new($macKey)).ComputeHash([byte[]]($iv + $data)))
+    if ($mac -ne [string]$lk.Mac) { return $null }                    # wrong code (or a changed file)
+    $aes = [System.Security.Cryptography.Aes]::Create(); $aes.Key = $encKey; $aes.IV = $iv; $aes.Mode = "CBC"; $aes.Padding = "PKCS7"
+    $plain = $aes.CreateDecryptor().TransformFinalBlock($data, 0, $data.Length); $aes.Dispose()
+    return [System.Text.Encoding]::UTF8.GetString($plain)
+}
+function Get-StartCodeMaster([string]$code, [byte[]]$salt, [int]$rounds) {
+    $norm = ($code.ToUpper() -replace '[^A-Z0-9]', '')
+    $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes(([System.Text.Encoding]::UTF8.GetBytes($norm)), $salt, $rounds)
+    $m = $kdf.GetBytes(20); $kdf.Dispose()
+    return ,$m
+}
+$ExamQuestions = @($Exam.Questions)
+if ($Exam.Locked) {
+    $lk = $Exam.Locked; $qJson = $null
+    $salt = [Convert]::FromBase64String([string]$lk.Salt); $rounds = [int]$lk.Rounds
+    $keyFile = Join-Path $Room ".startkey"          # this PC already typed the right code (e.g. the room was restarted)
+    if (Test-Path -LiteralPath $keyFile) { try { $qJson = Open-LockedQuestions $lk ([Convert]::FromBase64String([System.IO.File]::ReadAllText($keyFile).Trim())) } catch { $qJson = $null } }
+    $wrong = 0
+    while (-not $qJson) {
+        Write-Host ""
+        Out-Style ("  " + [string]$Exam.Title) 'Text' -Bold
+        Out-Style "  The questions are locked until the exam starts." 'Text'
+        Out-Style "  Type the EXAM START CODE your faculty gives you (e.g. 7KQ4-M2XP), then press Enter." 'Text'
+        Out-Style "  (Leave it empty and press Enter to close.)" 'Dim'
+        $code = Read-Host "  Start code"
+        if (-not $code -or -not $code.Trim()) { exit 0 }
+        Out-Style "  checking..." 'Dim'
+        $m = Get-StartCodeMaster $code $salt $rounds
+        try { $qJson = Open-LockedQuestions $lk $m } catch { $qJson = $null }
+        if ($qJson) {
+            try {
+                if (-not (Test-Path -LiteralPath $Room)) { New-Item -ItemType Directory -Force -Path $Room | Out-Null }
+                [System.IO.File]::WriteAllText($keyFile, [Convert]::ToBase64String($m))
+                if ($wrong -ge 5) { Add-Content -LiteralPath (Join-Path $Room "focus_violations.log") -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  NOTICE: " + $wrong + " wrong exam start codes were typed before the right one") }
+            } catch { }
+        } else { $wrong++; Out-Style "  That is not the right code - check it and try again." 'Warning' }
+    }
+    $parsed = $qJson | ConvertFrom-Json
+    $ExamQuestions = @($parsed | ForEach-Object { $_ })       # Windows PowerShell hands a JSON array over as ONE item: unwrap it
 }
 $Questions = @()
 $qn = 0
-foreach ($jq in @($Exam.Questions)) {
+foreach ($jq in $ExamQuestions) {
     $qn++
     $type = ([string]$jq.Type).ToLower()
     if (-not $LangInfo.ContainsKey($type)) { $type = "text" }
@@ -148,7 +417,7 @@ foreach ($jq in @($Exam.Questions)) {
     $Questions += [pscustomobject]@{
         Id = $id; Num = $qn; Label = $label; Title = $title; Text = [string]$jq.Text; Type = $type
         Marks = [int]$jq.Marks; CO = [string]$jq.CO; BL = [string]$jq.Bloom; Starter = $starter
-        File = ($base + $LangInfo[$type].Ext); Class = $class
+        File = ($base + $LangInfo[$type].Ext); Class = $class; Setup = [string]$jq.Setup
         Image = [string]$jq.Image; ImageName = [string]$jq.ImageName
     }
 }
@@ -266,6 +535,7 @@ if ($OnWindows) {
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h, uint f);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
 '@
     } catch { $OnWindows = $false }
     # never run an exam WITHOUT the anti-cheat (e.g. PowerShell locked down by the IT department)
@@ -282,6 +552,22 @@ function Get-ExamWindow {
     $o = [Exam.WinLock]::GetAncestor($c, 3)   # 3 = GA_ROOTOWNER
     if ($o -ne [System.IntPtr]::Zero) { return $o }
     return $c
+}
+
+# Start the clipboard guard (see KeyGuard above). Copying is allowed only from the exam's own window:
+# this process, the console window and the visible terminal window around it.
+function Start-ClipGuard {
+    if (-not $OnWindows -or -not ('ExamVT.KeyGuard' -as [type])) { return }
+    try {
+        $ids = New-Object System.Collections.Generic.List[uint32]
+        $ids.Add([uint32][System.Diagnostics.Process]::GetCurrentProcess().Id)
+        $c = [Exam.WinLock]::GetConsoleWindow()
+        foreach ($h in @($c, [Exam.WinLock]::GetAncestor($c, 3))) {
+            if ($h -ne [System.IntPtr]::Zero) { $p = [uint32]0; [void][Exam.WinLock]::GetWindowThreadProcessId($h, [ref]$p); if ($p) { $ids.Add($p) } }
+        }
+        [ExamVT.KeyGuard]::Start($ids.ToArray())
+        if (-not [ExamVT.KeyGuard]::HookOn) { Write-ExamNotice "the Win+V block could not start on this PC (the clipboard is still emptied when outside text arrives)" }
+    } catch { }
 }
 
 function Lock-ExamWindow {
@@ -329,8 +615,29 @@ function Start-FocusWatch {
             #  - exam LOCKS if away for ~0.75 s in a row, or on exit number $MaxExits
             $away = 0; $exits = 0
             $selfPid = [uint32][System.Diagnostics.Process]::GetCurrentProcess().Id
+            $guard = [bool]('ExamVT.KeyGuard' -as [type]); $seenBlocked = 0; $seenRemoved = 0
+            if ($guard) { $seenBlocked = [ExamVT.KeyGuard]::Blocked; $seenRemoved = [ExamVT.KeyGuard]::Removed }
             while ($true) {
                 Start-Sleep -Milliseconds 250
+                if ($guard) {
+                    $nb = [ExamVT.KeyGuard]::Blocked
+                    if ($nb -ne $seenBlocked) {
+                        $seenBlocked = $nb
+                        Add-Content -LiteralPath $FocusLog -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  NOTICE: the student pressed Win+V / the clipboard-emoji panel key (blocked - the panel did not open)") -ErrorAction SilentlyContinue
+                    }
+                    $nr = [ExamVT.KeyGuard]::Removed
+                    if ($nr -ne $seenRemoved) {
+                        $seenRemoved = $nr
+                        $from = "unknown - e.g. synced from a phone / cloud clipboard"; $fp = [ExamVT.KeyGuard]::LastFromPid
+                        if ($fp) { try { $from = (Get-Process -Id $fp -ErrorAction Stop).ProcessName } catch { $from = "process " + $fp } }
+                        Add-Content -LiteralPath $FocusLog -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  NOTICE: text arrived on the clipboard from outside the exam [" + $from + "] - it was removed before it could be pasted") -ErrorAction SilentlyContinue
+                        try {   # also out of the Win+V history (it could be pasted from the touch keyboard)
+                            Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+                            $null = [Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType = WindowsRuntime]
+                            [void][Windows.ApplicationModel.DataTransfer.Clipboard]::ClearHistory()
+                        } catch { }
+                    }
+                }
                 $fg = [EW.W]::GetForegroundWindow()
                 if ($fg -eq [System.IntPtr]::Zero) { continue }                         # mid-switch, no window yet
                 $sb = New-Object System.Text.StringBuilder 512; [EW.W]::GetWindowText($fg, $sb, 512) | Out-Null
@@ -387,6 +694,21 @@ function Get-StringSha256([string]$s) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $b   = [System.Text.Encoding]::UTF8.GetBytes($s)
     (($sha.ComputeHash($b)) | ForEach-Object { $_.ToString("x2") }) -join ""
+}
+# Faculty password check. New rooms keep only a salted, slow PBKDF2 value of it ("pbkdf2$<rounds>$<salt>$<key>",
+# made from the password's SHA-256), so it cannot be guessed from exam.json. Older rooms keep the plain SHA-256.
+function Test-FacultyPassword([string]$pw) {
+    $h = Get-StringSha256 $pw
+    if ($FacultyHash -like 'pbkdf2$*') {
+        $p = $FacultyHash.Split('$')
+        if ($p.Count -ne 4) { return $false }
+        try {
+            $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes(([System.Text.Encoding]::UTF8.GetBytes($h)), ([Convert]::FromBase64String($p[2])), ([int]$p[1]))
+            $k = [Convert]::ToBase64String($kdf.GetBytes(([Convert]::FromBase64String($p[3])).Length)); $kdf.Dispose()
+            return ($k -eq $p[3])
+        } catch { return $false }
+    }
+    return ($h -eq $FacultyHash)
 }
 function Get-FileSha256([string]$path) {
     if ($path -and (Test-Path -LiteralPath $path)) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLower() } else { "" }
@@ -515,7 +837,7 @@ function Build-SubmissionZip($st, [string]$when, [bool]$terminated, [string]$kin
     if ($terminated -and (Test-Path -LiteralPath $vf)) { Copy-Item -LiteralPath $vf -Destination (Join-Path $SubDir "EXAM_ENDED_VIOLATION.txt") -Force -ErrorAction SilentlyContinue }
     $man = [ordered]@{
         Enroll = $st.Enroll; Name = $st.Name; SubmittedAt = $when
-        ExamTitle = [string]$Exam.Title; SubjectCode = [string]$Exam.SubjectCode; ExamSha256 = $ExamSha256
+        ExamTitle = [string]$Exam.Title; SubjectCode = [string]$Exam.SubjectCode; ExamSha256 = $ExamSha256; RoomSha256 = $RoomSha256
         Terminated = $terminated; FocusViolations = (Count-Violations); Files = $files
     }
     if ($terminated) { $man.TerminationReason = "left the exam window" }
@@ -607,7 +929,7 @@ function Invoke-FacultyCollect($State, [bool]$terminated) {
 function Faculty-Menu($State) {
     Banner "Faculty"
     $pw = Read-Password "Faculty password"
-    if ((Get-StringSha256 $pw) -ne $FacultyHash) {
+    if (-not (Test-FacultyPassword $pw)) {
         Out-Style ("Access denied - wrong password (" + $pw.Length + " characters typed). Check Caps Lock.") 'Danger'
         Read-Host "Press Enter" | Out-Null; return
     }
@@ -833,6 +1155,33 @@ function Set-PaneErrors($R, $list) {
     foreach ($e in $list) { if (-not $R.ErrMap.ContainsKey($e.Line)) { $R.ErrMap[$e.Line] = $e.Msg } }
     if ($list.Count) { $R.JumpLine = $list[0].Line; $R.ErrIdx = 0 }
 }
+# SQL answer: run it in SQLite (safe mode, fresh in-memory copy of the question's tables).
+# Returns @{ Missing; Out; Err (line numbers of the student's file); Errors (@{Line;Msg} for the editor); TimedOut }
+function Invoke-SqlAnswer($q) {
+    $exe = Find-Sqlite
+    if (-not $exe) { return @{ Missing = "SQLite (sqlite3.exe - your faculty's lab-setup installs it)" } }
+    $code = ""; try { $code = [System.IO.File]::ReadAllText((AnswerPath $q)) } catch { }
+    $res = Invoke-Program $exe $SqliteArgsShow $AnsDir (Get-SqlScript $q.Setup $code "") 20
+    $err = Convert-SqlMessage $res.Err (Get-SqlAnswerOffset $q.Setup)
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($ln in ($err -split "`r?`n")) {
+        $m = [regex]::Match($ln, '(?i)line (\d+): (.*)$')
+        if ($m.Success) { $list.Add(@{ Line = [int]$m.Groups[1].Value; Msg = $m.Groups[2].Value.Trim() }) }
+    }
+    return @{ Missing = ""; Out = [string]$res.Out; Err = $err; Errors = $list; TimedOut = $res.TimedOut }
+}
+# Oracle answer: run it on real Oracle XE as the sandbox user (fresh schema each time).
+# Returns @{ Missing; NotReady; Out; Err; Errors (@{Line;Msg}); TimedOut }
+function Invoke-OracleAnswer($q) {
+    $exe = Find-Sqlplus
+    if (-not $exe) { return @{ Missing = "Oracle Database XE (sqlplus) - run Oracle_Exam_Setup, or your faculty will test it" } }
+    $code = ""; try { $code = [System.IO.File]::ReadAllText((AnswerPath $q)) } catch { }
+    $res = Invoke-Oracle $exe $q.Setup $code "" $true
+    if (-not $res.Connected) { return @{ Missing = ""; NotReady = $res.ConnectMsg; Out = ""; Err = ""; Errors = (New-Object System.Collections.Generic.List[object]); TimedOut = $false } }
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($ln in (([string]$res.Err) -split "`r?`n")) { if ($ln -match '^(ORA|PLS|SP2)-') { $list.Add(@{ Line = 0; Msg = $ln.Trim() }) } }
+    return @{ Missing = ""; NotReady = ""; Out = [string]$res.Out; Err = [string]$res.Err; Errors = $list; TimedOut = $res.TimedOut }
+}
 # F5: compile (show the errors on their lines) and start the program in the pane
 function Invoke-PaneBuild($q, $R) {
     $R.Lines.Clear(); $R.Open = $false; $R.Scroll = 0; $R.Exe = $null
@@ -844,6 +1193,52 @@ function Invoke-PaneBuild($q, $R) {
         Add-RunOut $R ("In the exam, programs may not " + $why + "`n") 'Warning'
         Add-RunOut $R "Programs may only read their input, calculate and print. This attempt is recorded for your faculty.`n" 'Muted'
         $R.Status = "not run - not allowed"; $R.StatusTone = "Danger"; return
+    }
+    if ($q.Type -eq "sql") {
+        $sr = Invoke-SqlAnswer $q
+        if ($sr.Missing) {
+            Add-RunOut $R ("To run this answer the PC needs " + $sr.Missing + ".`n") 'Warning'
+            Add-RunOut $R "You can still write and submit your answer without running it.`n" 'Muted'
+            $R.Status = "cannot run here"; $R.StatusTone = "Warning"; return
+        }
+        Add-RunOut $R ("--- " + $q.File + " on the question's tables ---`n") 'Dim'
+        if ($sr.Out.Trim()) { Add-RunOut $R (($sr.Out -replace "`r", "").TrimEnd() + "`n") 'Text' }
+        else { Add-RunOut $R "(nothing printed - a SELECT shows its rows here)`n" 'Muted' }
+        if ($sr.Err.Trim()) {
+            Add-RunOut $R "`n"
+            foreach ($ln in ($sr.Err.Trim() -split "`r?`n")) { $tone = 'Muted'; if ($ln -match '(?i)error') { $tone = 'Danger' }; Add-RunOut $R ($ln + "`n") $tone }
+        }
+        Set-PaneErrors $R $sr.Errors
+        if ($sr.Errors.Count) { $R.Status = ([string]$sr.Errors.Count + " SQL error(s) - Ctrl+E"); $R.StatusTone = "Danger" }
+        elseif ($sr.TimedOut) { $R.Status = "stopped after 20 s"; $R.StatusTone = "Warning" }
+        elseif ($sr.Err.Trim()) { $R.Status = "finished with SQL errors"; $R.StatusTone = "Danger" }
+        else { $R.Status = "finished"; $R.StatusTone = "Success" }
+        return
+    }
+    if ($q.Type -eq "oracle") {
+        $sr = Invoke-OracleAnswer $q
+        if ($sr.Missing) {
+            Add-RunOut $R ("To run this answer the PC needs " + $sr.Missing + ".`n") 'Warning'
+            Add-RunOut $R "You can still write and submit your answer without running it.`n" 'Muted'
+            $R.Status = "cannot run here"; $R.StatusTone = "Warning"; return
+        }
+        if ($sr.NotReady) {
+            Add-RunOut $R ("Oracle is installed but not reachable (" + $sr.NotReady + ").`n") 'Warning'
+            Add-RunOut $R "Start Oracle (Start_Oracle in the PC Doctor), or just write and submit - your faculty will test it.`n" 'Muted'
+            $R.Status = "Oracle not reachable"; $R.StatusTone = "Warning"; return
+        }
+        Add-RunOut $R ("--- " + $q.File + " on Oracle XE, the question's tables ---`n") 'Dim'
+        if ($sr.Out.Trim()) { Add-RunOut $R (($sr.Out -replace "`r", "").TrimEnd() + "`n") 'Text' }
+        else { Add-RunOut $R "(nothing printed - a SELECT shows its rows, PL/SQL shows DBMS_OUTPUT here)`n" 'Muted' }
+        if ($sr.Err.Trim()) {
+            Add-RunOut $R "`n"
+            foreach ($ln in ($sr.Err.Trim() -split "`r?`n")) { $tone = 'Muted'; if ($ln -match '^(ORA|PLS|SP2)-') { $tone = 'Danger' }; Add-RunOut $R ($ln + "`n") $tone }
+        }
+        Set-PaneErrors $R $sr.Errors
+        if ($sr.Errors.Count) { $R.Status = ([string]$sr.Errors.Count + " Oracle error(s)"); $R.StatusTone = "Danger" }
+        elseif ($sr.TimedOut) { $R.Status = "stopped after 40 s"; $R.StatusTone = "Warning" }
+        else { $R.Status = "finished"; $R.StatusTone = "Success" }
+        return
     }
     $missing = ""
     switch ($q.Type) {
@@ -1444,12 +1839,28 @@ function Get-BlockedReason($q) {
     $code = ""; try { $code = [System.IO.File]::ReadAllText((AnswerPath $q)) } catch { return "" }
     # ignore comments, so a word in a comment does not count
     if ($q.Type -eq "python") { $src = [regex]::Replace($code, '(?m)#.*$', '') }
+    elseif ($q.Type -eq "sql" -or $q.Type -eq "oracle") {
+        # comments and the text inside 'strings' do not count
+        $src = [regex]::Replace($code, "'(?:[^']|'')*'|/\*[\s\S]*?\*/|--[^\n]*", { param($m) if ($m.Value.StartsWith("'")) { "''" } else { " " } })
+    }
     else { $src = [regex]::Replace([regex]::Replace($code, '(?s)/\*.*?\*/', ' '), '(?m)//.*$', '') }
     $rules = @()
     # a path outside the exam folder in a text: "C:\\...", "D:/...", "\\\\server\\...", "../" (escapes like \n, \t are not paths)
     $rules += ,@('["''][^"''\r\n]*?(?:\b[A-Za-z]:(?:/|\\\\|\\(?![ntr0abfvx"''\\]))|\.\.(?:/|\\\\|\\(?![ntr0abfvx"''\\])))|["'']\\\\\\\\', "use files outside the exam folder")
     if ($q.Type -eq "python") { $rules += ,@('\b[rR]["''][^"''\r\n]*?(?:[A-Za-z]:[\\/]|\.\.[\\/]|^\\\\)', "use files outside the exam folder") }
     switch ($q.Type) {
+        "sql" {
+            # SQLite runs in safe mode (these cannot work anyway) - an attempt is still recorded for the faculty
+            $rules += ,@('(?im)^\s*\.(shell|system|open|read|output|once|import|load|cd|save|backup|restore|excel|log|trace|archive|ar|dbconfig|clone|recover)\b', "use files or other programs")
+            $rules += ,@('(?i)\b(ATTACH|DETACH)\s+(DATABASE\s+)?[''"\w]|\b(load_extension|readfile|writefile|edit|fts3_tokenizer)\s*\(|\bVACUUM\s+INTO\b', "use files outside the exam folder")
+        }
+        "oracle" {
+            # Oracle runs as a limited user with HOST/SPOOL blocked and no access to these packages anyway -
+            # an attempt is still refused and recorded for the faculty.
+            $rules += ,@('(?im)^\s*(host|!|\$|spool|@@?|save|store|get|edit)\b', "use files or other programs")
+            $rules += ,@('(?i)\b(UTL_FILE|UTL_TCP|UTL_HTTP|UTL_SMTP|UTL_INADDR|DBMS_PIPE|DBMS_SCHEDULER|DBMS_JOB|DBMS_LOB\s*\.\s*fileopen|DBMS_LDAP|DBMS_BACKUP_RESTORE|DBMS_ADVISOR)\b', "use files, other programs or the network")
+            $rules += ,@('(?i)\bCREATE\s+(OR\s+REPLACE\s+)?(DIRECTORY|DATABASE\s+LINK)\b|\bORGANIZATION\s+EXTERNAL\b|\bLIBRARY\b', "use files outside the exam folder")
+        }
         { $_ -eq "c" -or $_ -eq "cpp" } {
             $s2 = [regex]::Replace($src, '\bsystem\s*\(\s*"(cls|pause|clear)"\s*\)', '')        # harmless screen helpers are allowed
             $src = $s2
@@ -1496,6 +1907,55 @@ function Compile-Run($q) {
         Out-Style "   Programs here may only read their input, calculate and print. This attempt is recorded for your faculty." 'Muted'
         Write-Host ""
         [void](Read-Exam "   Press Enter to return"); return
+    }
+    if ($q.Type -eq "sql") {
+        while ($true) {
+            $sr = Invoke-SqlAnswer $q
+            if ($sr.Missing) {
+                Out-Style ("To run this answer the PC needs " + $sr.Missing + ".") 'Warning'
+                Out-Style "You can still write and submit your answer without running it." 'Muted'
+                [void](Read-Exam "Press Enter to return"); return
+            }
+            Out-Style ("   " + $q.File + " on the question's tables:") 'Muted'
+            Line
+            if ($sr.Out.Trim()) { Show-Text $sr.Out 'Text' } else { Out-Style "   (nothing printed - a SELECT shows its rows here)" 'Muted' }
+            if ($sr.Err.Trim()) { Write-Host ""; Show-Text $sr.Err 'Danger' }
+            Line
+            if ($sr.Errors.Count) { Out-Style ("   " + $sr.Errors.Count + " SQL error(s) - the line numbers are lines of your answer.") 'Danger' }
+            elseif ($sr.TimedOut) { Out-Style "   Stopped after 20 seconds." 'Warning' }
+            else { Out-Style "   Finished." 'Success' }
+            Write-Host ""
+            $again = (Read-Exam "   R = run again, Enter = back to the menu").Trim()
+            if ($again -ne "R") { return }
+            Banner ("Run " + $q.Id + "  -  " + $LangInfo[$q.Type].Name)
+        }
+    }
+    if ($q.Type -eq "oracle") {
+        while ($true) {
+            $sr = Invoke-OracleAnswer $q
+            if ($sr.Missing) {
+                Out-Style ("To run this answer the PC needs " + $sr.Missing + ".") 'Warning'
+                Out-Style "You can still write and submit your answer without running it." 'Muted'
+                [void](Read-Exam "Press Enter to return"); return
+            }
+            if ($sr.NotReady) {
+                Out-Style ("Oracle is installed but not reachable (" + $sr.NotReady + ").") 'Warning'
+                Out-Style "Start Oracle (Start_Oracle in the PC Doctor), or just write and submit - your faculty will test it." 'Muted'
+                [void](Read-Exam "Press Enter to return"); return
+            }
+            Out-Style ("   " + $q.File + " on Oracle XE, the question's tables:") 'Muted'
+            Line
+            if ($sr.Out.Trim()) { Show-Text $sr.Out 'Text' } else { Out-Style "   (nothing printed - a SELECT shows its rows, PL/SQL shows DBMS_OUTPUT here)" 'Muted' }
+            if ($sr.Err.Trim()) { Write-Host ""; Show-Text $sr.Err 'Danger' }
+            Line
+            if ($sr.Errors.Count) { Out-Style ("   " + $sr.Errors.Count + " Oracle error(s) - see above.") 'Danger' }
+            elseif ($sr.TimedOut) { Out-Style "   Stopped after 40 seconds." 'Warning' }
+            else { Out-Style "   Finished." 'Success' }
+            Write-Host ""
+            $again = (Read-Exam "   R = run again, Enter = back to the menu").Trim()
+            if ($again -ne "R") { return }
+            Banner ("Run " + $q.Id + "  -  " + $LangInfo[$q.Type].Name)
+        }
     }
     $run = $null; $missing = ""; $failed = $false
     switch ($q.Type) {
@@ -1672,7 +2132,7 @@ function Show-LockScreen($State) {
         $resp = ([string](Read-Host "   Choice")).Trim().ToUpper()
         if ($resp -eq "U") {
             $pw = Read-Password "   Faculty password"
-            if ((Get-StringSha256 $pw) -eq $FacultyHash) {
+            if ((Test-FacultyPassword $pw)) {
                 try { Remove-Item -LiteralPath $TermFlag -Force -ErrorAction SilentlyContinue } catch { }
                 try { Remove-Item -LiteralPath $vf -Force -ErrorAction SilentlyContinue } catch { }
                 Remove-PcRecordValue "Locked"
@@ -1688,7 +2148,7 @@ function Show-LockScreen($State) {
         }
         elseif ($resp -eq "X" -and $SubmissionKey) {
             $pw = Read-Password "   Faculty password"
-            if ((Get-StringSha256 $pw) -eq $FacultyHash) { Invoke-FacultyCollect $State $true }
+            if ((Test-FacultyPassword $pw)) { Invoke-FacultyCollect $State $true }
             else { $note = "Wrong password (" + $pw.Length + " characters typed). Check Caps Lock." }
         }
         elseif ($resp -eq "Q") { return $false }
@@ -1831,6 +2291,7 @@ try {
             if (-not (Test-Path -LiteralPath $SessionFlag)) { try { Set-Content -LiteralPath $SessionFlag -Value (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") -Encoding UTF8 } catch { } }
             if (-not (Get-PcRecord) -or -not (Get-PcRecord).Session) { Set-PcRecord "Session" (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Set-PcRecord "Enroll" ([string]$State.Enroll) }
             Clear-ExamClipboard                     # nothing copied before the exam (or while it was locked) can be pasted in
+            Start-ClipGuard                         # Win+V blocked; clipboard content from outside the exam is removed
             Write-EnvironmentNotices                # second screen / remote-control / automation apps -> faculty log
             Run-StudentMenu $State
             break                                   # student chose Q

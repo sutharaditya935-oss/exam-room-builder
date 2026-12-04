@@ -127,11 +127,48 @@ function Select-Folder([string]$title, [string]$startFolder, $owner) {
 if (-not (Test-Path -LiteralPath $TemplatePath)) { throw "The room template is missing: $TemplatePath" }
 
 # ---------------- data ----------------
-$TypeCodes   = @("java", "c", "cpp", "python", "text")
-$TypeNames   = @("Java", "C", "C++", "Python", "Theory (text answer)")
+$TypeCodes   = @("java", "c", "cpp", "python", "sql", "oracle", "text")
+$TypeNames   = @("Java", "C", "C++", "Python", "SQL (SQLite practice)", "Oracle SQL / PL/SQL (Oracle XE)", "Theory (text answer)")
 $BloomLevels = @("Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create")
 $BloomCodes  = @("R", "U", "A", "N", "E", "C")
 
+# What the student room keeps of the faculty password: a salted, slow PBKDF2 value of its SHA-256, so the
+# password cannot be guessed from the room's exam.json (the room checks it with Test-FacultyPassword).
+function New-PasswordVerifier([string]$passwordHash) {
+    $salt = New-Object byte[] 16; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($salt)
+    $rounds = 50000          # about 1 second per check on a normal laptop (.NET Framework PBKDF2-SHA1, one 20-byte block)
+    $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes(([System.Text.Encoding]::UTF8.GetBytes($passwordHash)), $salt, $rounds)
+    $key = [Convert]::ToBase64String($kdf.GetBytes(20)); $kdf.Dispose()
+    return ('pbkdf2$' + $rounds + '$' + [Convert]::ToBase64String($salt) + '$' + $key)
+}
+# EXAM START CODE: the questions in the student's exam.json are encrypted (AES-256 + HMAC-SHA256, keys from
+# PBKDF2 of the code); the room asks for the code the faculty announces in the hall. 8 characters from 31
+# easy-to-read ones (no 0/O, 1/I/L) = about 850 billion codes.
+function New-StartCode {
+    $alpha = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"; $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $b = New-Object byte[] 1; $c = ""
+    while ($c.Length -lt 8) { $rng.GetBytes($b); if ($b[0] -lt 248) { $c += $alpha[$b[0] % 31] } }      # 248 = 8 x 31: no bias
+    return ($c.Substring(0, 4) + "-" + $c.Substring(4))
+}
+function Get-StartCodeKeys([string]$code, [byte[]]$salt, [int]$rounds) {
+    $norm = ($code.ToUpper() -replace '[^A-Z0-9]', '')
+    $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes(([System.Text.Encoding]::UTF8.GetBytes($norm)), $salt, $rounds)
+    $m = $kdf.GetBytes(20); $kdf.Dispose()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    return @{ Enc = $sha.ComputeHash([byte[]]([System.Text.Encoding]::ASCII.GetBytes("enc") + $m)); Mac = $sha.ComputeHash([byte[]]([System.Text.Encoding]::ASCII.GetBytes("mac") + $m)) }
+}
+function Protect-Questions([string]$json, [string]$code) {
+    $salt = New-Object byte[] 16; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($salt)
+    $rounds = 50000
+    $k = Get-StartCodeKeys $code $salt $rounds
+    $aes = [System.Security.Cryptography.Aes]::Create(); $aes.KeySize = 256; $aes.Key = $k.Enc; $aes.Mode = "CBC"; $aes.Padding = "PKCS7"; $aes.GenerateIV()
+    $plain = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $data = $aes.CreateEncryptor().TransformFinalBlock($plain, 0, $plain.Length)
+    $mac = ([System.Security.Cryptography.HMACSHA256]::new($k.Mac)).ComputeHash([byte[]]($aes.IV + $data))
+    $o = [ordered]@{ Salt = [Convert]::ToBase64String($salt); Rounds = $rounds; IV = [Convert]::ToBase64String($aes.IV); Data = [Convert]::ToBase64String($data); Mac = [Convert]::ToBase64String($mac) }
+    $aes.Dispose()
+    return $o
+}
 function Get-Sha256([string]$s) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s))) | ForEach-Object { $_.ToString("x2") }) -join ""
@@ -192,11 +229,154 @@ function Get-DefaultStarter([string]$type, [string]$className) {
             "",
             "if __name__ == ""__main__"":",
             "    main()") }
+        "sql" { @(
+            "-- Write your SQL statements below. End every statement with a semicolon ;",
+            "-- The question's tables and sample data are already loaded when you run (F5).",
+            "-- Oracle style works: DESC table, FROM dual, MINUS, COMMIT, ROLLBACK, SAVEPOINT.",
+            "") }
+        "oracle" { @(
+            "-- Write your Oracle SQL / PL/SQL below. This runs on real Oracle Database XE.",
+            "-- The question's tables and sample data are already loaded when you run (F5).",
+            "-- End each SQL statement with ;  End each PL/SQL block with a line containing only /",
+            "-- Show output from PL/SQL with DBMS_OUTPUT.PUT_LINE(...).",
+            "") }
         default { @() }
     }
     if (-not $lines) { return "" }
     return (($lines -join "`r`n") + "`r`n")
 }
+# ---- SQL (SQLite) with an Oracle-style layer: shared by ExamBuilder.ps1 and ExamRoom.ps1 ----
+# The student writes Oracle-style SQL; before it runs in SQLite (safe mode, in-memory database):
+#  - DUAL, USER_TABLES, ALL_TABLES, TAB, USER_VIEWS exist (temporary views, invisible to the student's tables)
+#  - DESC / DESCRIBE table     -> the table's columns
+#  - MINUS                     -> EXCEPT
+#  - SYSDATE                   -> CURRENT_DATE
+#  - COMMIT / ROLLBACK         -> work like Oracle (there is always an open transaction)
+#  - SQL*Plus-only lines (/, SET SERVEROUTPUT ..., SET LINESIZE ..., CLEAR SCREEN, SPOOL, COLUMN ... FORMAT) are ignored
+$SqlPrelude = @'
+PRAGMA foreign_keys = ON;
+CREATE TEMP VIEW dual AS SELECT 'X' AS dummy;
+CREATE TEMP VIEW user_tables AS SELECT upper(name) AS table_name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%';
+CREATE TEMP VIEW all_tables AS SELECT 'STUDENT' AS owner, table_name FROM user_tables;
+CREATE TEMP VIEW tab AS SELECT table_name AS tname, 'TABLE' AS tabtype FROM user_tables;
+CREATE TEMP VIEW user_views AS SELECT upper(name) AS view_name, sql AS text FROM main.sqlite_master WHERE type = 'view';
+BEGIN;
+'@
+function Convert-OracleSql([string]$sql) {
+    if (-not $sql) { return "" }
+    $sql = $sql -replace "`r", ""
+    # code / 'string' / -- comment / /* comment */ : change only the code parts
+    $parts = [regex]::Split($sql, "('(?:[^']|'')*'|--[^\n]*|/\*[\s\S]*?\*/)")
+    for ($i = 0; $i -lt $parts.Count; $i += 2) {
+        $c = $parts[$i]
+        $c = [regex]::Replace($c, '(?im)^[ \t]*/[ \t]*$', '')
+        $c = [regex]::Replace($c, '(?im)^[ \t]*(SET[ \t]+(SERVEROUTPUT|LINESIZE|PAGESIZE|ECHO|FEEDBACK|VERIFY|HEADING|TIMING)\b|CLEAR[ \t]+SCREEN|SPOOL\b|COLUMN[ \t]+\w+[ \t]+FORMAT\b|TTITLE\b|BTITLE\b).*$', '')
+        $c = [regex]::Replace($c, '(?im)^([ \t]*)DESC(?:RIBE)?[ \t]+([A-Za-z_][\w$#]*)[ \t]*;?[ \t]*$', {
+            param($m)
+            $t = $m.Groups[2].Value
+            $m.Groups[1].Value + "SELECT name AS ""Name"", CASE WHEN ""notnull"" = 1 OR pk > 0 THEN 'NOT NULL' ELSE '' END AS ""Null?"", upper(type) AS ""Type"" FROM pragma_table_info('" + $t + "');"
+        })
+        $c = [regex]::Replace($c, '(?i)\bMINUS\b', 'EXCEPT')
+        $c = [regex]::Replace($c, '(?i)\bSYSDATE\b', 'CURRENT_DATE')
+        $c = [regex]::Replace($c, '(?i)\b(?:BEGIN|START)[ \t]+TRANSACTION\b[ \t]*;', 'COMMIT; BEGIN;')
+        $c = [regex]::Replace($c, '(?i)\bCOMMIT(?:[ \t]+WORK)?[ \t]*;', 'COMMIT; BEGIN;')
+        $c = [regex]::Replace($c, '(?i)\bROLLBACK(?:[ \t]+WORK)?[ \t]*;', 'ROLLBACK; BEGIN;')
+        $parts[$i] = $c
+    }
+    return ($parts -join "")
+}
+# The full script SQLite reads: the Oracle layer, the question's tables + sample data, the answer, a test's check query.
+function Get-SqlScript([string]$setup, [string]$answer, [string]$check) {
+    $s = $SqlPrelude + "`n"
+    if ($setup)  { $s += (Convert-OracleSql $setup) + "`n;`n" }
+    $s += (Convert-OracleSql $answer) + "`n;`n"
+    if ($check)  { $s += (Convert-OracleSql $check) + "`n" }
+    return $s
+}
+# SQLite reports "line N" of that whole script: turn it into the line of the student's answer.
+function Get-SqlAnswerOffset([string]$setup) {
+    $n = @(($SqlPrelude + "`n") -split "`n").Count - 1
+    if ($setup) { $n += @(((Convert-OracleSql $setup) + "`n;`n") -split "`n").Count - 1 }
+    return $n
+}
+function Convert-SqlMessage([string]$text, [int]$offset) {
+    return [regex]::Replace([string]$text, '(?i)\b(near |)line (\d+)', {
+        param($m)
+        $n = [int]$m.Groups[2].Value - $offset
+        if ($n -ge 1) { $m.Groups[1].Value + "line " + $n } else { $m.Groups[1].Value + "line " + $m.Groups[2].Value + " (question's tables)" }
+    })
+}
+# sqlite3.exe: on PATH, or where the lab setup puts it (works even when an installer broke PATH)
+function Find-Sqlite {
+    $c = Get-Command "sqlite3" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    foreach ($p in @((Join-Path $env:SystemDrive "ExamTools\SQLite\sqlite3.exe"), (Join-Path $env:ProgramFiles "SQLite\sqlite3.exe"))) { if (Test-Path -LiteralPath $p) { return $p } }
+    return $null
+}
+$SqliteArgsTest = "-safe -batch -list -noheader :memory:"       # tests compare this plain output
+$SqliteArgsShow = "-safe -batch -table -header :memory:"        # what students and faculty see when they run
+
+# ---- Oracle SQL / PL/SQL on real Oracle Database XE (shared by ExamBuilder.ps1 and ExamRoom.ps1) ----
+# The student writes REAL Oracle SQL / PL/SQL. It runs through sqlplus as a LIMITED local sandbox user
+# (EXAM_USER) that can only create objects in its own schema - it cannot read other schemas, create users,
+# or touch the PC (sqlplus restriction level 3 blocks HOST/SPOOL/EDIT/SAVE). Every run first wipes the
+# sandbox schema (so runs are independent), then loads the question's tables (setup), the answer, a check.
+$OracleUser    = "EXAM_USER"
+$OraclePw      = "ExamBox#2026"
+$OracleConnect = "//localhost:1521/XEPDB1"
+$OracleReset = @'
+set serveroutput off
+begin
+  for r in (select object_name, object_type from user_objects
+            where object_type in ('TABLE','VIEW','SEQUENCE','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','TYPE','SYNONYM','MATERIALIZED VIEW')) loop
+    begin
+      if r.object_type = 'TABLE' then execute immediate 'drop table "'||r.object_name||'" cascade constraints purge';
+      else execute immediate 'drop '||r.object_type||' "'||r.object_name||'"';
+      end if;
+    exception when others then null;
+    end;
+  end loop;
+end;
+/
+purge recyclebin;
+'@
+function Find-Sqlplus {
+    $c = Get-Command "sqlplus" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    if ($env:ORACLE_HOME -and (Test-Path -LiteralPath (Join-Path $env:ORACLE_HOME "bin\sqlplus.exe"))) { return (Join-Path $env:ORACLE_HOME "bin\sqlplus.exe") }
+    foreach ($g in @("$env:SystemDrive\app\*\product\*\dbhome*\bin\sqlplus.exe", "${env:ProgramFiles}\Oracle\*\bin\sqlplus.exe")) {
+        $hit = @(Get-Item -Path $g -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if ($hit.Count) { return $hit[0].FullName }
+    }
+    return $null
+}
+# Build the sqlplus script: reset the schema, format, load the tables (setup), the answer, then a check query.
+# $forShow $true = a readable table for the student/faculty; $false = plain rows for comparing test output.
+function Get-OracleScript([string]$setup, [string]$answer, [string]$check, [bool]$forShow) {
+    if ($forShow) { $fmt = "set heading on feedback on pagesize 100 linesize 200" }
+    else { $fmt = "set heading off feedback off pagesize 0 linesize 1000 trimspool on" }
+    $s = "set define off`nwhenever sqlerror continue`nset feedback off heading off`n"
+    $s += $OracleReset + "`n"
+    if ($setup)  { $s += "`n" + ([string]$setup).TrimEnd() + "`n" }      # load the tables silently (feedback still off)
+    $s += $fmt + "`nset serveroutput on size unlimited`n"               # now format, and show only the student's own output
+    if ($answer) { $s += "`n" + ([string]$answer).TrimEnd() + "`n" }
+    if ($check)  { $s += "`n" + ([string]$check).TrimEnd() + "`n" }
+    $s += "`nexit`n"
+    return $s
+}
+# Run SQL in Oracle XE as the sandbox user. Returns Invoke-Program's result plus Connected / ConnectMsg.
+function Invoke-Oracle([string]$exe, [string]$setup, [string]$answer, [string]$check, [bool]$forShow) {
+    $script = Get-OracleScript $setup $answer $check $forShow
+    $r = Invoke-Program $exe ("-S -L -R 3 " + $OracleUser + "/" + $OraclePw + "@" + $OracleConnect) $env:TEMP $script 40
+    # sqlplus prints ORA-/PLS-/SP2- errors on stdout; collect them for display
+    $errLines = @(($r.Out -split "`r?`n") | Where-Object { $_ -match '^\s*(ORA|PLS|SP2)-\d' })
+    if ($errLines.Count) { $r.Err = (($errLines -join "`n") + "`n" + [string]$r.Err).Trim() }
+    # could we even connect? (Oracle not installed/running, or the exam user not created yet)
+    $cm = [regex]::Match([string]$r.Out + " " + [string]$r.Err, 'ORA-(12541|12514|12154|12505|12528|12560|01017|28000|01034|12570|03113|03114)|TNS-\d+')
+    $r.Connected = (-not $cm.Success); $r.ConnectMsg = $cm.Value
+    return $r
+}
+
 function Get-JavaClass([string]$starter) {
     $m = [regex]::Match([string]$starter, 'public\s+(?:final\s+|abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)')
     if ($m.Success) { return $m.Groups[1].Value }
@@ -212,12 +392,12 @@ function Get-FreeJavaClass {
 # NOTE: the leading comma stops PowerShell from "unrolling" the (empty) list into nothing
 function New-TestList { return ,(New-Object 'System.Collections.ObjectModel.ObservableCollection[ExamRoom.TestCase]') }
 function New-Question([bool]$newMain = $true) {
-    $q = @{ NewMain = $newMain; Title = ""; Text = ""; Type = "text"; Marks = "5"; CO = "CO1"; Bloom = "Apply"; Starter = ""; Tests = (New-TestList); Image = ""; ImageName = "" }
+    $q = @{ NewMain = $newMain; Title = ""; Text = ""; Type = "text"; Marks = "5"; CO = "CO1"; Bloom = "Apply"; Starter = ""; Setup = ""; Answer = ""; Tests = (New-TestList); Image = ""; ImageName = "" }
     return $q
 }
 function New-ExamModel {
     $e = @{
-        Title = ""; SubjectCode = ""; Institution = ""; PasswordHash = ""; MaxExits = 3; LastGenerated = $null
+        Title = ""; SubjectCode = ""; Institution = ""; PasswordHash = ""; MaxExits = 3; UseStartCode = $false; LastGenerated = $null
         University = "GYANMANJARI INNOVATIVE UNIVERSITY"; Institute = "GYANMANJARI INSTITUTE OF TECHNOLOGY"
         ExamName = ""; SubjectName = ""; Date = ""; Semester = ""; Time = ""; SetName = "A"
         Instructions = "All Questions are compulsory.`r`nMake suitable assumptions wherever necessary.`r`nFigures to the right indicate full marks."
@@ -712,6 +892,7 @@ $UiStyles
                     <ComboBox x:Name="cmbExits" Width="64" ToolTip="Quick exits allowed before the exam locks. Staying away about 0.75 s always locks."/>
                     <TextBlock Text="  window exit(s)" VerticalAlignment="Center" Foreground="#475569"/>
                   </StackPanel>
+                  <CheckBox x:Name="chkStartCode" Margin="0,6,0,0" Content="Start code" ToolTip="Encrypt the questions: students can only read them after you announce the exam start code in the hall (the code is shown when you generate the room)."/>
                 </StackPanel>
               </Grid>
               <TextBlock Style="{StaticResource Lbl}" Text="Department (shown in the room)"/>
@@ -892,8 +1073,22 @@ $UiStyles
             <Button x:Name="btnDefaultStarter" DockPanel.Dock="Right" Tag="&#xE943;" Content="Insert default starter code" Padding="10,4" Margin="0"/>
             <TextBlock x:Name="lblStarter" Style="{StaticResource Lbl}" Margin="0" VerticalAlignment="Center" Text="Starter code  (the student's answer file starts with this)"/>
           </DockPanel>
-          <TextBox x:Name="txtStarter" Grid.Row="5" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" FontSize="13"
-                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#F8FAFC"/>
+          <Grid Grid.Row="5">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="colSetupGap" Width="0"/><ColumnDefinition x:Name="colSetup" Width="0"/></Grid.ColumnDefinitions>
+            <TextBox x:Name="txtStarter" Grid.Column="0" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" FontSize="13"
+                     HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#F8FAFC"/>
+            <Grid x:Name="pnlSetup" Grid.Column="2" Visibility="Collapsed">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+              <TextBlock Grid.Row="0" Style="{StaticResource Hint}" Margin="0,0,0,3" TextWrapping="Wrap"
+                         Text="Tables + sample data  (CREATE TABLE / INSERT - loaded before the student's SQL every time it runs; not shown to the student, so describe the tables in the question text)"/>
+              <TextBox x:Name="txtSetup" Grid.Row="1" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" FontSize="13"
+                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#FFFBEB"/>
+              <TextBlock Grid.Row="2" Style="{StaticResource Hint}" Margin="0,6,0,3" TextWrapping="Wrap"
+                         Text="Correct answer  (your SQL - the student's result is compared with this one's; stays in YOUR exam file only)"/>
+              <TextBox x:Name="txtAnswer" Grid.Row="3" AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" FontSize="13"
+                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#F0FDF4"/>
+            </Grid>
+          </Grid>
           <StackPanel Grid.Row="6" Margin="0,8,0,3">
             <TextBlock Style="{StaticResource Lbl}" Margin="0" Text="Test cases  (optional - for auto-grading)"/>
             <TextBlock x:Name="lblTests" Style="{StaticResource Hint}"/>
@@ -927,13 +1122,13 @@ $UiStyles
 "@
 
 $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
-foreach ($n in @("btnNew","btnOpen","btnSave","btnSaveAs","btnEvaluate","btnGenerate","btnPaper","txtStatus","txtTitle","txtSubject","cmbExits",
+foreach ($n in @("btnNew","btnOpen","btnSave","btnSaveAs","btnEvaluate","btnGenerate","btnPaper","txtStatus","txtTitle","txtSubject","cmbExits","chkStartCode",
                  "txtInstitution","pwd1","pwd2","lblPwd","txtUniversity","txtInstitute","txtExamName","txtSubjectName","txtDate","btnDate","popDate","calDate","btnDateToday",
                  "txtSemester","txtSet","txtTime","btnTime","popTime","tmFromH","tmFromM","tmFromAP","tmToH","tmToM","tmToAP",
                  "tmD60","tmD90","tmD120","tmD180","tmPreview","tmCancel","tmOk","txtInstructions","wb0","wb1","wb2","wb3","wb4","wb5","cmbCOCount",
                  "tabRoom","tabPaper","btnAddMain","btnAddSub","btnRemoveQ","btnUpQ","btnDownQ","lblTotal",
                  "lstQuestions","grpQuestion","txtQTitle","chkNewMain","cmbType","txtMarks","cmbCO","cmbBloom","txtQText",
-                 "btnDefaultStarter","lblStarter","txtStarter","lblTests","dgTests",
+                 "btnDefaultStarter","lblStarter","txtStarter","lblTests","dgTests","pnlSetup","txtSetup","txtAnswer","colSetup","colSetupGap",
                  "btnAddImage","btnRemoveImage","lblImage","imgThumb","imgThumbBox")) {
     Set-Variable -Name $n -Value $window.FindName($n) -Scope Script
 }
@@ -1031,15 +1226,26 @@ function Save-CurrentQuestion {
     $q.CO      = $cmbCO.Text.Trim()
     if ($cmbBloom.SelectedIndex -ge 0) { $q.Bloom = $BloomLevels[$cmbBloom.SelectedIndex] }
     $q.Starter = $txtStarter.Text
+    $q.Setup   = $txtSetup.Text
+    $q.Answer  = $txtAnswer.Text
     $q.NewMain = ($i -eq 0) -or [bool]$chkNewMain.IsChecked
 }
 function Update-TypeDependent([string]$type) {
     $isText = ($type -eq "text")
     $dgTests.IsEnabled = -not $isText
     $btnDefaultStarter.IsEnabled = -not $isText
+    # SQL: the tables + sample data box next to the starter, and test columns that say what they mean for SQL
+    $isSql = ($type -eq "sql" -or $type -eq "oracle")
+    if ($isSql) { $pnlSetup.Visibility = "Visible"; $colSetupGap.Width = New-Object System.Windows.GridLength 10; $colSetup.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) }
+    else { $pnlSetup.Visibility = "Collapsed"; $colSetupGap.Width = New-Object System.Windows.GridLength 0; $colSetup.Width = New-Object System.Windows.GridLength 0 }
+    if ($isSql) { $dgTests.Columns[0].Header = "Check query (runs after the student's SQL)"; $dgTests.Columns[1].Header = "Expected output (empty = from your correct answer)" }
+    else { $dgTests.Columns[0].Header = "Input (what the program reads)"; $dgTests.Columns[1].Header = "Expected output (what it must print)" }
     if ($isText) {
         $lblTests.Text = "Theory questions are marked by hand - test cases are not used."
         $lblStarter.Text = "Answer template  (optional - e.g. headings the student fills in)"
+    } elseif ($isSql) {
+        $lblTests.Text = "Write your correct answer on the right: with no rows here, the student's output is compared with your answer's output on a fresh copy of the tables. Add rows to check more: each row runs your check query after the student's SQL (e.g.  SELECT COUNT(*) FROM patient  for an INSERT question). Leave 'Expected output' empty to take it from your correct answer. Test cases never reach the students."
+        $lblStarter.Text = "Starter  (the student's answer file starts with this)"
     } else {
         $lblTests.Text = "Each row: the input the program reads, and the output it must print. Double-click a cell to edit (Enter adds a new line). Test cases stay in YOUR exam file - they are never copied into the student room or the question paper."
         if ($type -eq "java") { $lblStarter.Text = "Starter code  (must contain  public class Name  - the file is named after it)" }
@@ -1051,7 +1257,7 @@ function Load-Question([int]$i) {
     try {
         if ($i -lt 0 -or $i -ge $script:Exam.Questions.Count) {
             $grpQuestion.IsEnabled = $false; $grpQuestion.Header = "Question  (add a question on the left)"
-            $txtQTitle.Text = ""; $txtQText.Text = ""; $txtMarks.Text = ""; $cmbCO.Text = ""; $cmbBloom.SelectedIndex = -1; $txtStarter.Text = ""
+            $txtQTitle.Text = ""; $txtQText.Text = ""; $txtMarks.Text = ""; $cmbCO.Text = ""; $cmbBloom.SelectedIndex = -1; $txtStarter.Text = ""; $txtSetup.Text = ""; $txtAnswer.Text = ""
             $cmbType.SelectedIndex = -1; $dgTests.ItemsSource = $null; $chkNewMain.IsChecked = $false
             Update-ImageInfo $null
         } else {
@@ -1061,6 +1267,7 @@ function Load-Question([int]$i) {
             $txtQTitle.Text = $q.Title; $txtQText.Text = $q.Text; $txtMarks.Text = [string]$q.Marks; $cmbCO.Text = $q.CO
             $cmbBloom.SelectedIndex = Get-BloomIndex $q.Bloom
             $txtStarter.Text = $q.Starter
+            $txtSetup.Text = [string]$q.Setup; $txtAnswer.Text = [string]$q.Answer
             $cmbType.SelectedIndex = [Math]::Max(0, [Array]::IndexOf($TypeCodes, $q.Type))
             $dgTests.ItemsSource = $q.Tests
             $chkNewMain.IsChecked = ($i -eq 0) -or [bool]$q.NewMain
@@ -1107,6 +1314,7 @@ function Show-Exam {
         $e = $script:Exam
         $txtTitle.Text = $e.Title; $txtSubject.Text = $e.SubjectCode; $txtInstitution.Text = $e.Institution
         $cmbExits.SelectedIndex = [Math]::Min(4, [Math]::Max(0, [int]$e.MaxExits - 1))
+        $chkStartCode.IsChecked = [bool]$e.UseStartCode
         $pwd1.Password = ""; $pwd2.Password = ""
         $txtUniversity.Text = $e.University; $txtInstitute.Text = $e.Institute; $txtExamName.Text = $e.ExamName
         $txtSubjectName.Text = $e.SubjectName; $txtDate.Text = $e.Date; $txtSemester.Text = $e.Semester
@@ -1124,6 +1332,7 @@ function Read-ExamDetails {
     $e = $script:Exam
     $e.Title = $txtTitle.Text.Trim(); $e.SubjectCode = $txtSubject.Text.Trim(); $e.Institution = $txtInstitution.Text.Trim()
     $e.MaxExits = [int]$cmbExits.SelectedIndex + 1
+    $e.UseStartCode = [bool]$chkStartCode.IsChecked
     $e.University = $txtUniversity.Text.Trim(); $e.Institute = $txtInstitute.Text.Trim(); $e.ExamName = $txtExamName.Text.Trim()
     $e.SubjectName = $txtSubjectName.Text.Trim(); $e.Date = $txtDate.Text.Trim(); $e.Semester = $txtSemester.Text.Trim()
     $e.Time = $txtTime.Text.Trim(); $e.SetName = $txtSet.Text.Trim(); $e.Instructions = $txtInstructions.Text
@@ -1220,12 +1429,12 @@ function ConvertTo-ProjectJson {
         $mk = 0; [void][int]::TryParse([string]$q.Marks, [ref]$mk)
         $tests = @()
         foreach ($t in $q.Tests) { if ($t.Input -or $t.Expected) { $tests += [ordered]@{ Input = [string]$t.Input; Expected = [string]$t.Expected } } }
-        $qs += [ordered]@{ NewMain = [bool]$q.NewMain; Title = $q.Title; Text = $q.Text; Type = $q.Type; Marks = $mk; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Tests = $tests; Image = [string]$q.Image; ImageName = [string]$q.ImageName }
+        $qs += [ordered]@{ NewMain = [bool]$q.NewMain; Title = $q.Title; Text = $q.Text; Type = $q.Type; Marks = $mk; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Setup = [string]$q.Setup; Answer = [string]$q.Answer; Tests = $tests; Image = [string]$q.Image; ImageName = [string]$q.ImageName }
     }
     $e = $script:Exam
     $o = [ordered]@{
         Format = "ExamRoomBuilder/2"; Title = $e.Title; SubjectCode = $e.SubjectCode
-        Institution = $e.Institution; FacultyPasswordHash = $e.PasswordHash; MaxExits = $e.MaxExits
+        Institution = $e.Institution; FacultyPasswordHash = $e.PasswordHash; MaxExits = $e.MaxExits; UseStartCode = [bool]$e.UseStartCode
         Paper = [ordered]@{
             University = $e.University; Institute = $e.Institute; ExamName = $e.ExamName; SubjectName = $e.SubjectName
             Date = $e.Date; Semester = $e.Semester; Time = $e.Time; SetName = $e.SetName
@@ -1244,6 +1453,7 @@ function Import-Project([string]$path) {
     $e.Title = [string]$o.Title; $e.SubjectCode = [string]$o.SubjectCode; $e.Institution = [string]$o.Institution
     $e.PasswordHash = [string]$o.FacultyPasswordHash
     $mx = 3; try { $mx = [int]$o.MaxExits } catch { }; if ($mx -lt 1 -or $mx -gt 5) { $mx = 3 }; $e.MaxExits = $mx
+    try { $e.UseStartCode = [bool]$o.UseStartCode } catch { }
     $e.LastGenerated = $o.LastGenerated
     if ($o.SubmissionKey) { $e.KeyPublic = [string]$o.SubmissionKey.Public; $e.KeyPrivate = [string]$o.SubmissionKey.PrivateProtected }
     if ($o.Paper) {
@@ -1262,7 +1472,7 @@ function Import-Project([string]$path) {
         $nm = $true; if ($jq.PSObject.Properties.Name -contains "NewMain") { $nm = [bool]$jq.NewMain }
         $bi = Get-BloomIndex $jq.Bloom; $bloom = "Apply"; if ($bi -ge 0) { $bloom = $BloomLevels[$bi] }
         [void]$e.Questions.Add(@{ NewMain = $nm; Title = [string]$jq.Title; Text = [string]$jq.Text; Type = $type; Marks = [string]$jq.Marks
-                                  CO = [string]$jq.CO; Bloom = $bloom; Starter = [string]$jq.Starter; Tests = $tl
+                                  CO = [string]$jq.CO; Bloom = $bloom; Starter = [string]$jq.Starter; Setup = [string]$jq.Setup; Answer = [string]$jq.Answer; Tests = $tl
                                   Image = [string]$jq.Image; ImageName = [string]$jq.ImageName })
     }
     return $e
@@ -1315,6 +1525,24 @@ function Get-QuestionProblems([bool]$forPaper) {
             if (-not $cls) { $errs += "$tag (Java): the starter code needs a 'public class Name' (use 'Insert default starter code')." }
             elseif ($classes.ContainsKey($cls)) { $errs += "$tag (Java): class name '$cls' is also used by $($classes[$cls]) - each Java question needs its own class name." }
             else { $classes[$cls] = $tag }
+        } elseif ($q.Type -eq "sql" -and (([string]$q.Setup).Trim() -or ([string]$q.Answer).Trim())) {
+            # the faculty's own tables script and correct answer must run without errors
+            $exe = Find-Sqlite
+            if ($exe) {
+                $r = Invoke-Sql $exe ([string]$q.Setup) ([string]$q.Answer) "" $SqliteArgsTest
+                $e1 = @(($r.Err -split "`r?`n") | Where-Object { $_ -match '(?i)error' } | Select-Object -First 1)
+                if ($e1.Count) { $errs += "$tag (SQL): your tables script or correct answer gives an error - " + $e1[0].Trim() }
+            }
+        } elseif ($q.Type -eq "oracle" -and (([string]$q.Setup).Trim() -or ([string]$q.Answer).Trim())) {
+            # the faculty's own tables script and correct answer must run without errors on Oracle XE
+            $exe = Find-Sqlplus
+            if ($exe) {
+                $r = Invoke-Oracle $exe ([string]$q.Setup) ([string]$q.Answer) "" $false
+                if ($r.Connected -and $r.Err.Trim()) {
+                    $e1 = @(($r.Err -split "`r?`n") | Where-Object { $_ -match '^(ORA|PLS|SP2)-' } | Select-Object -First 1)
+                    if ($e1.Count) { $errs += "$tag (Oracle): your tables script or correct answer gives an error - " + $e1[0].Trim() }
+                }
+            }
         }
     }
     return ,$errs
@@ -1706,8 +1934,12 @@ function Generate-Room {
     }
 
     Set-Status ("Exam room generated in " + $out)
+    $codeMsg = ""
+    if ($script:Exam.LastGenerated -and $script:Exam.LastGenerated.StartCode) {
+        $codeMsg = "`r`n`r`nEXAM START CODE:   " + $script:Exam.LastGenerated.StartCode + "`r`nAnnounce it when the exam starts (students cannot read the questions without it). It is also in " + (Join-Path $facultyDir "START_CODE.txt") + " and in your exam file."
+    }
     $r = Show-Msg ("The exam room is ready.`r`n`r`nFOR STUDENTS (copy to the lab PCs):`r`n  " + $studentDir + "`r`n  " + $studentZip +
-                   "`r`n`r`nFOR YOU ONLY (evaluate submissions):`r`n  " + $facultyDir + $savedMsg +
+                   "`r`n`r`nFOR YOU ONLY (evaluate submissions):`r`n  " + $facultyDir + $savedMsg + $codeMsg +
                    "`r`n`r`nOpen the folder now?") "Information" "YesNo"
     if ($r -eq "Yes") { Start-Process explorer.exe -ArgumentList ('"' + $out + '"') }
 }
@@ -1719,29 +1951,54 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
         $qs = @()
         for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
             $q = $script:Exam.Questions[$i]
-            $qs += [ordered]@{ Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Text = $q.Text; Type = $q.Type; Marks = [int]$q.Marks; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Image = [string]$q.Image; ImageName = [string]$q.ImageName }
+            $qs += [ordered]@{ Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Text = $q.Text; Type = $q.Type; Marks = [int]$q.Marks; CO = $q.CO; Bloom = $q.Bloom; Starter = $q.Starter; Setup = [string]$q.Setup; Image = [string]$q.Image; ImageName = [string]$q.ImageName }
         }
         $studentExam = [ordered]@{
             Format = "ExamRoom-Student/2"; Title = $script:Exam.Title; SubjectCode = $script:Exam.SubjectCode
-            Institution = $script:Exam.Institution; FacultyPasswordHash = $script:Exam.PasswordHash
+            Institution = $script:Exam.Institution; FacultyPasswordHash = (New-PasswordVerifier $script:Exam.PasswordHash)
             MaxExits = $script:Exam.MaxExits; SubmissionKey = $script:Exam.KeyPublic; Questions = $qs
+        }
+        $startCode = ""
+        if ($script:Exam.UseStartCode) {
+            $startCode = New-StartCode
+            $studentExam.Remove("Questions")
+            $studentExam.Languages = @($script:Exam.Questions | ForEach-Object { [string]$_.Type } | Where-Object { $_ -and $_ -ne "text" } | Select-Object -Unique)
+            $studentExam.Locked = (Protect-Questions (ConvertTo-Json -InputObject @($qs) -Depth 6 -Compress) $startCode)
         }
         $examJson = $studentExam | ConvertTo-Json -Depth 6
         $total = 0; foreach ($q in $script:Exam.Questions) { $total += [int]$q.Marks }
 
         # ---- student room ----
         New-Item -ItemType Directory -Path $studentDir | Out-Null
-        Copy-Item -LiteralPath $TemplatePath -Destination (Join-Path $studentDir "ExamRoom.ps1")
         [System.IO.File]::WriteAllText((Join-Path $studentDir "exam.json"), $examJson, $Utf8NoBom)
+        # SEAL: the room refuses to start if exam.json is changed (its fingerprint is written into the room program)
+        $examSha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $studentDir "exam.json")).Hash.ToLower()
+        $roomText = [System.IO.File]::ReadAllText($TemplatePath)
+        $sealLine = '$ExamSeal  = ""        # SEAL:'
+        if (([regex]::Matches($roomText, [regex]::Escape($sealLine))).Count -ne 1) { throw "The room template has no seal line - reinstall Exam Room Builder." }
+        $roomText = $roomText.Replace($sealLine, '$ExamSeal  = "' + $examSha + '"        # SEAL:')
+        [System.IO.File]::WriteAllText((Join-Path $studentDir "ExamRoom.ps1"), $roomText, $Utf8NoBom)
         Write-TextFile (Join-Path $studentDir "Start_Exam.bat") @(
             '@echo off',
             'rem Opens the exam room in a MAXIMIZED window - the classic console window (Windows 10 and 11):',
             'rem no tabs or split panes, a terminal tab would be a way out of the exam.',
+            'rem PowerShell by its full path: on some PCs an installer has broken the PATH setting.',
+            'set "EXAMPS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"',
+            'if not exist "%EXAMPS%" set "EXAMPS=powershell"',
+            'if not exist "%~dp0ExamRoom.ps1" goto missing',
             'if not exist "%SystemRoot%\System32\conhost.exe" goto plain',
-            'start "Exam" /max "%SystemRoot%\System32\conhost.exe" powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"',
+            'start "Exam" /max "%SystemRoot%\System32\conhost.exe" "%EXAMPS%" -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"',
             'goto :eof',
             ':plain',
-            'start "Exam" /max powershell -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"')
+            'start "Exam" /max "%EXAMPS%" -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0ExamRoom.ps1"',
+            'goto :eof',
+            ':missing',
+            'echo.',
+            'echo   ExamRoom.ps1 was not found next to this file.',
+            'echo   Right-click the exam zip, choose "Extract All", open the extracted folder',
+            'echo   and start Start_Exam.bat from there.',
+            'echo.',
+            'pause')
         $ins = @(("=" * 75), ("  " + $script:Exam.Title))
         if ($script:Exam.SubjectCode) { $ins += ("  Subject code " + $script:Exam.SubjectCode) }
         $ins += @(("=" * 75), "",
@@ -1780,6 +2037,7 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "  sealed (encrypted) into  <enrollment>_<subject>.examsub  and this exam room",
             "  then REMOVES itself from the PC. You cannot change anything afterwards.",
             "  Hand the .examsub file to your faculty. It cannot be opened or changed.")
+        if ($startCode) { $ins += @("", "START CODE", "  The questions are locked until the exam starts. When you open the exam room it asks", "  for the EXAM START CODE - your faculty announces it in the exam hall.") }
         Write-TextFile (Join-Path $studentDir "STUDENT_INSTRUCTIONS.txt") $ins
         Compress-Archive -Path (Join-Path $studentDir "*") -DestinationPath $studentZip -Force
 
@@ -1801,7 +2059,14 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "  Marks are kept only on the faculty side (never sent back to students).")
 
         $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $studentDir "exam.json")).Hash.ToLower()
-        $script:Exam.LastGenerated = [ordered]@{ At = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Folder = (Split-Path $studentDir -Parent); ExamSha256 = $sha }
+        $roomSha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $studentDir "ExamRoom.ps1")).Hash.ToLower()
+        $script:Exam.LastGenerated = [ordered]@{ At = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Folder = (Split-Path $studentDir -Parent); ExamSha256 = $sha; RoomSha256 = $roomSha; StartCode = $startCode }
+        if ($startCode) {
+            Write-TextFile (Join-Path $facultyDir "START_CODE.txt") @(("EXAM START CODE - " + $script:Exam.Title), "", ("    " + $startCode), "",
+                "The questions in this exam room are encrypted with this code.",
+                "Announce it (e.g. write it on the board) when the exam STARTS - not before.",
+                "Students type it when they open the exam room. Generating the room again makes a NEW code.")
+        }
         return $sha
 }
 
@@ -1846,11 +2111,105 @@ function Get-NormalizedOutput([string]$s) {
     return (($lines -join "`n").Trim("`n"))
 }
 
+# Run SQL in SQLite (safe mode, fresh in-memory database): the Oracle layer, the tables, the answer, a check query.
+function Invoke-Sql([string]$exe, [string]$setup, [string]$answer, [string]$check, [string]$sqliteArgs) {
+    $r = Invoke-Program $exe $sqliteArgs $env:TEMP (Get-SqlScript $setup $answer $check) 20
+    $r.Err = Convert-SqlMessage $r.Err (Get-SqlAnswerOffset $setup)
+    return $r
+}
+# SQL question: compare the student's output with the faculty's correct answer (or the typed expected output).
+function Test-SqlAnswer($q, [string]$srcPath) {
+    $tests = @($q.Tests | Where-Object { $_.Input -or $_.Expected })
+    $model = [string]$q.Answer
+    if ($tests.Count -eq 0 -and $model.Trim()) { $t0 = New-Object ExamRoom.TestCase; $tests = @($t0) }    # no rows: compare the outputs
+    $res = @{ Passed = 0; Total = $tests.Count; NotRun = 0; Details = ""; Note = "" }
+    if ($tests.Count -eq 0) { $res.Note = "No correct answer or test cases for this question - mark by hand."; return $res }
+    if (-not $srcPath -or -not (Test-Path -LiteralPath $srcPath)) { $res.Note = "No answer file in this submission."; return $res }
+    $exe = Find-Sqlite
+    if (-not $exe) { $res.Note = "Cannot run the tests: this PC needs SQLite (sqlite3.exe - lab-setup installs it)."; return $res }
+    $student = [System.IO.File]::ReadAllText($srcPath)
+    $det = @()
+    for ($i = 0; $i -lt $tests.Count; $i++) {
+        $t = $tests[$i]; $check = [string]$t.Input
+        if ([string]$t.Expected) { $want = Get-NormalizedOutput $t.Expected }
+        elseif ($model.Trim()) {
+            $m = Invoke-Sql $exe $q.Setup $model $check $SqliteArgsTest
+            if ($m.Err.Trim()) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": YOUR correct answer gives an error - fix it in the exam file:`n" + $m.Err.Trim()); continue }
+            $want = Get-OracleNormalized $m.Out
+        } else { $res.NotRun++; $det += ("Test " + ($i + 1) + ": no expected output and no correct answer - skipped"); continue }
+        $r = Invoke-Sql $exe $q.Setup $student $check $SqliteArgsTest
+        if ($r.StartFailed) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": COULD NOT RUN SQLite on this PC"); continue }
+        $got = Get-NormalizedOutput $r.Out
+        if ((-not $r.TimedOut) -and ($got -ceq $want)) { $res.Passed++; $det += ("Test " + ($i + 1) + ": PASS") }
+        else {
+            $why = ""; if ($r.TimedOut) { $why = "  (stopped after 20 seconds)" }
+            $det += ("Test " + ($i + 1) + ": FAIL" + $why)
+            if ($check) { $det += ("   check   : " + (($check -replace "\s+", " ").Trim())) }
+            $det += ("   expected: " + ($want -replace "`n", " / "))
+            $det += ("   got     : " + ($got -replace "`n", " / "))
+            if ($r.Err.Trim()) { foreach ($e in @(($r.Err.Trim() -split "`r?`n") | Where-Object { $_ -match '(?i)error' } | Select-Object -First 3)) { $det += ("   error   : " + $e.Trim()) } }
+        }
+    }
+    $res.Details = $det -join "`r`n"
+    $res.Note = ("Passed " + $res.Passed + " of " + $res.Total + " test case(s).")
+    if ($res.NotRun -gt 0) { $res.Note += (" " + $res.NotRun + " could not be checked - see the details.") }
+    return $res
+}
+
+# Oracle output has column padding that varies with value width; for comparison, collapse runs of
+# whitespace to one space, trim each line, and drop blank lines - so faculty can type expected output naturally.
+function Get-OracleNormalized([string]$s) {
+    $lines = @(([string]$s -replace "`r", "") -split "`n" | ForEach-Object { ($_ -replace '\s+', ' ').Trim() } | Where-Object { $_ -ne '' })
+    return ($lines -join "`n")
+}
+# Oracle question: run the student's SQL/PL/SQL on Oracle XE and compare with the correct answer / expected output.
+function Test-OracleAnswer($q, [string]$srcPath) {
+    $tests = @($q.Tests | Where-Object { $_.Input -or $_.Expected })
+    $model = [string]$q.Answer
+    if ($tests.Count -eq 0 -and $model.Trim()) { $t0 = New-Object ExamRoom.TestCase; $tests = @($t0) }
+    $res = @{ Passed = 0; Total = $tests.Count; NotRun = 0; Details = ""; Note = "" }
+    if ($tests.Count -eq 0) { $res.Note = "No correct answer or test cases for this question - mark by hand."; return $res }
+    if (-not $srcPath -or -not (Test-Path -LiteralPath $srcPath)) { $res.Note = "No answer file in this submission."; return $res }
+    $exe = Find-Sqlplus
+    if (-not $exe) { $res.Note = "Cannot run the tests: this PC needs Oracle Database XE (sqlplus). Install it, or mark by hand."; return $res }
+    $student = [System.IO.File]::ReadAllText($srcPath)
+    $det = @()
+    for ($i = 0; $i -lt $tests.Count; $i++) {
+        $t = $tests[$i]; $check = [string]$t.Input
+        if ([string]$t.Expected) { $want = Get-OracleNormalized $t.Expected }
+        elseif ($model.Trim()) {
+            $m = Invoke-Oracle $exe $q.Setup $model $check $false
+            if (-not $m.Connected) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": Oracle is not reachable on this PC (" + $m.ConnectMsg + ") - mark by hand"); continue }
+            if ($m.Err.Trim()) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": YOUR correct answer gives an error - fix it in the exam file:`n" + $m.Err.Trim()); continue }
+            $want = Get-OracleNormalized $m.Out
+        } else { $res.NotRun++; $det += ("Test " + ($i + 1) + ": no expected output and no correct answer - skipped"); continue }
+        $r = Invoke-Oracle $exe $q.Setup $student $check $false
+        if ($r.StartFailed) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": COULD NOT RUN sqlplus on this PC"); continue }
+        if (-not $r.Connected) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": Oracle is not reachable on this PC (" + $r.ConnectMsg + ") - mark by hand"); continue }
+        $got = Get-OracleNormalized $r.Out
+        if ((-not $r.TimedOut) -and ($got -ceq $want)) { $res.Passed++; $det += ("Test " + ($i + 1) + ": PASS") }
+        else {
+            $why = ""; if ($r.TimedOut) { $why = "  (stopped after 40 seconds)" }
+            $det += ("Test " + ($i + 1) + ": FAIL" + $why)
+            if ($check) { $det += ("   check   : " + (($check -replace "\s+", " ").Trim())) }
+            $det += ("   expected: " + ($want -replace "`n", " / "))
+            $det += ("   got     : " + ($got -replace "`n", " / "))
+            if ($r.Err.Trim()) { foreach ($e in @(($r.Err.Trim() -split "`r?`n") | Where-Object { $_ -match '^(ORA|PLS|SP2)-' } | Select-Object -First 3)) { $det += ("   error   : " + $e.Trim()) } }
+        }
+    }
+    $res.Details = $det -join "`r`n"
+    $res.Note = ("Passed " + $res.Passed + " of " + $res.Total + " test case(s).")
+    if ($res.NotRun -gt 0) { $res.Note += (" " + $res.NotRun + " could not be checked - see the details.") }
+    return $res
+}
+
 # Compile + run one answer against the question's test cases (in its own work folder).
 function Test-Answer($q, [string]$srcPath, [string]$workDir) {
     $tests = @($q.Tests | Where-Object { $_.Input -or $_.Expected })
     $res = @{ Passed = 0; Total = $tests.Count; NotRun = 0; Details = ""; Note = "" }
     if ($q.Type -eq "text") { $res.Total = 0; $res.Note = "Theory answer - mark by hand."; return $res }
+    if ($q.Type -eq "sql") { return (Test-SqlAnswer $q $srcPath) }
+    if ($q.Type -eq "oracle") { return (Test-OracleAnswer $q $srcPath) }
     if ($tests.Count -eq 0) { $res.Note = "No test cases for this question - mark by hand."; return $res }
     if (-not $srcPath -or -not (Test-Path -LiteralPath $srcPath)) { $res.Note = "No answer file in this submission."; return $res }
     New-Item -ItemType Directory -Force -Path $workDir | Out-Null
@@ -1963,7 +2322,7 @@ function Load-Submissions([string]$folder, $rsa = $null) {
     $saved = $null; $mfPath = Get-MarksFilePath $folder
     if (Test-Path -LiteralPath $mfPath) { try { $saved = [System.IO.File]::ReadAllText($mfPath) | ConvertFrom-Json } catch { } }
     $labels = Get-QLabels
-    $expectSha = ""; if ($script:Exam.LastGenerated) { $expectSha = [string]$script:Exam.LastGenerated.ExamSha256 }
+    $expectSha = ""; $expectRoom = ""; if ($script:Exam.LastGenerated) { $expectSha = [string]$script:Exam.LastGenerated.ExamSha256; try { $expectRoom = [string]$script:Exam.LastGenerated.RoomSha256 } catch { } }
     $files = Find-SubmissionFiles $folder
     $n = 0
     foreach ($z in $files) {
@@ -2004,10 +2363,17 @@ function Load-Submissions([string]$folder, $rsa = $null) {
             elseif (-not $expectSha) { $st.ExamCheck = "not checked" }
             elseif ($mf.ExamSha256 -eq $expectSha) { $st.ExamCheck = "OK" }
             else { $st.ExamCheck = "DIFFERENT" }
+            # the room program itself changed (a student edited ExamRoom.ps1)?
+            # (a missing fingerprint counts too: every room of this exam sends one, so an empty one means its line was removed)
+            try { if ($expectRoom -and ([string]$mf.RoomSha256) -ne $expectRoom) { $st.ExamCheck = "DIFFERENT"; $st.RoomChanged = $true } } catch { $st.ExamCheck = "DIFFERENT"; $st.RoomChanged = $true }
+            try { if ($expectSha -and -not $mf.ExamSha256) { $st.ExamCheck = "DIFFERENT"; $st.RoomChanged = $true } } catch { }
         }
         if (-not $st.Enroll) { $st.Enroll = ($z.BaseName -split '_')[0] }
         $logFile = Join-Path $dir "focus_violations.log"
         if (Test-Path -LiteralPath $logFile) { $st.Log = @(Get-Content -LiteralPath $logFile | Where-Object { $_ -match "left the exam|faculty unlocked|NOTICE:" }) }
+        if ($st.Log | Where-Object { $_ -match 'exam\.json had been CHANGED' }) { $st.ExamCheck = "DIFFERENT"; $st.JsonTampered = $true }
+        # rooms of an exam with a key only ever make SEALED .examsub files: a plain zip could be hand-made by the student
+        if ($z.Extension -ne ".examsub" -and $script:Exam.KeyPublic) { $st.ExamCheck = "NOT SEALED"; $st.Unsealed = $true }
         # saved marks belong to readable submissions only (a damaged/tampered copy with the same number gets none)
         $sv = $null; if ($saved -and $saved.Students -and -not $problem) { $sv = $saved.Students.($st.Enroll) }
         for ($i = 0; $i -lt $script:Exam.Questions.Count; $i++) {
@@ -2296,7 +2662,10 @@ function Show-EvStudent {
         if ($st.Collected) { $info += "collected by the faculty on the student's PC" }
         if ($st.Terminated) { $info += "LOCKED for leaving the exam window - answers may be partial" }
         $info += ("window exits recorded: " + $st.Violations)
-        if ($st.ExamCheck -eq "DIFFERENT") { $info += "WARNING: made with a DIFFERENT version of this exam" }
+        if ($st.Unsealed) { $info += "WARNING: NOT SEALED - rooms of this exam only make sealed .examsub files; this plain zip could have been made or edited by the student" }
+        if ($st.JsonTampered) { $info += "WARNING: the student CHANGED exam.json on their PC (the room refused it - see the log below)" }
+        if ($st.RoomChanged) { $info += "WARNING: the exam room program was CHANGED on the student's PC - possible cheating" }
+        if ($st.ExamCheck -eq "DIFFERENT" -and -not $st.JsonTampered -and -not $st.RoomChanged) { $info += "WARNING: exam files differ from the room you generated last - changed on the student's PC, or an older copy of this exam" }
         elseif ($st.ExamCheck -eq "OK") { $info += "exam version: matches" }
         $txt = $info -join "   |   "
         if ($st.Log.Count) { $txt += "`r`n" + (($st.Log | Select-Object -First 6) -join "`r`n") }
@@ -2529,6 +2898,39 @@ function Start-EvRun {
     $R = $script:EvRun
     Show-EvRunPane $true
     Clear-EvOut; Set-EvErrors (New-Object System.Collections.Generic.List[object]); Set-EvRunning $false
+    if ($p.Type -eq "sql") {
+        # SQL: runs at once on the question's tables (nothing to type) - result tables, then any errors
+        $q = $script:Exam.Questions[$p.Index]
+        Add-EvOut ("--- " + $st.Enroll + "  -  " + $p.Label + "  (" + (Split-Path $p.Path -Leaf) + ") on the question's tables ---`n") "Dim"
+        $exe = Find-Sqlite
+        if (-not $exe) { Add-EvOut "To run this answer this PC needs SQLite (sqlite3.exe - lab-setup installs it).`n" "Warning"; Set-EvRunState "cannot run here" "Warning"; return }
+        $sqlRes = Invoke-Sql $exe $q.Setup ([System.IO.File]::ReadAllText($p.Path)) "" $SqliteArgsShow
+        if ($sqlRes.Out.Trim()) { Add-EvOut (($sqlRes.Out -replace "`r", "").TrimEnd() + "`n") "Text" } else { Add-EvOut "(no rows printed)`n" "Muted" }
+        if ($sqlRes.Err.Trim()) {
+            Add-EvOut "`n" "Text"
+            foreach ($ln in ($sqlRes.Err.Trim() -split "`r?`n")) { $tone = "Muted"; if ($ln -match '(?i)error') { $tone = "Danger" }; Add-EvOut ($ln + "`n") $tone }
+            Set-EvRunState "finished with SQL errors" "Danger"
+        } elseif ($sqlRes.TimedOut) { Set-EvRunState "stopped after 20 s" "Warning" }
+        else { Set-EvRunState "finished" "Success" }
+        return
+    }
+    if ($p.Type -eq "oracle") {
+        # Oracle: runs at once on the question's tables (nothing to type) - rows/DBMS_OUTPUT, then any ORA- errors
+        $q = $script:Exam.Questions[$p.Index]
+        Add-EvOut ("--- " + $st.Enroll + "  -  " + $p.Label + "  (" + (Split-Path $p.Path -Leaf) + ") on Oracle XE, the question's tables ---`n") "Dim"
+        $exe = Find-Sqlplus
+        if (-not $exe) { Add-EvOut "To run this answer this PC needs Oracle Database XE (sqlplus).`n" "Warning"; Set-EvRunState "cannot run here" "Warning"; return }
+        $oRes = Invoke-Oracle $exe $q.Setup ([System.IO.File]::ReadAllText($p.Path)) "" $true
+        if (-not $oRes.Connected) { Add-EvOut ("Oracle is not reachable on this PC (" + $oRes.ConnectMsg + "). Start Oracle, or mark by hand.`n") "Warning"; Set-EvRunState "Oracle not reachable" "Warning"; return }
+        if ($oRes.Out.Trim()) { Add-EvOut (($oRes.Out -replace "`r", "").TrimEnd() + "`n") "Text" } else { Add-EvOut "(no rows printed)`n" "Muted" }
+        if ($oRes.Err.Trim()) {
+            Add-EvOut "`n" "Text"
+            foreach ($ln in ($oRes.Err.Trim() -split "`r?`n")) { $tone = "Muted"; if ($ln -match '^(ORA|PLS|SP2)-') { $tone = "Danger" }; Add-EvOut ($ln + "`n") $tone }
+            Set-EvRunState "finished with Oracle errors" "Danger"
+        } elseif ($oRes.TimedOut) { Set-EvRunState "stopped after 40 s" "Warning" }
+        else { Set-EvRunState "finished" "Success" }
+        return
+    }
     $file = Split-Path $p.Path -Leaf
     $dir = Join-Path $st.Dir ("_live_" + $p.Index)
     if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -2633,16 +3035,80 @@ function Send-EvInput {
     $R.Runner.Send($t + "`n")
 }
 
+# The exam a sealed submission belongs to: its readable outside label (SubjectCode, ExamTitle). The answers stay sealed.
+function Get-SealedHeader([string]$path) {
+    $br = $null
+    try {
+        $br = New-Object System.IO.BinaryReader([System.IO.File]::OpenRead($path))
+        if ([System.Text.Encoding]::ASCII.GetString($br.ReadBytes(8)) -ne "EXAMSUB1") { return $null }
+        $n = $br.ReadInt32(); if ($n -le 0 -or $n -gt 100000) { return $null }
+        return ([System.Text.Encoding]::UTF8.GetString($br.ReadBytes($n)) | ConvertFrom-Json)
+    } catch { return $null } finally { if ($br) { $br.Close() } }
+}
+# The exam file (with its key) that submissions belong to: searched in the submissions' folder, the two folders
+# above it (and their sub-folders, e.g. <exam>_FacultyTools) and the folder of the exam that is open now.
+# The main exam file (saved after generating) is preferred over the _FacultyTools copy, then the newest.
+function Find-ExamFileFor($hdr, [string]$folder) {
+    if (-not $hdr) { return $null }
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $d = $folder; for ($i = 0; $i -lt 3 -and $d; $i++) { $dirs.Add($d); $d = Split-Path $d -Parent }
+    if ($script:ProjectPath) { $dirs.Add((Split-Path $script:ProjectPath -Parent)) }
+    $best = $null; $bestKey = ""
+    foreach ($dd in @($dirs | Select-Object -Unique)) {
+        foreach ($fi in @(Get-ChildItem -LiteralPath $dd -Filter *.exam.json -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Select-Object -First 80)) {
+            $o = $null; try { $o = [System.IO.File]::ReadAllText($fi.FullName) | ConvertFrom-Json } catch { }
+            if (-not $o -or -not $o.SubmissionKey -or -not $o.SubmissionKey.PrivateProtected) { continue }
+            if ([string]$o.SubjectCode -ne [string]$hdr.SubjectCode -or [string]$o.Title -ne [string]$hdr.ExamTitle) { continue }
+            $rank = @("0", "1")[[int][bool]$o.LastGenerated] + $fi.LastWriteTime.ToString("yyyyMMddHHmmss")
+            if ($rank -gt $bestKey) { $bestKey = $rank; $best = $fi.FullName }
+        }
+    }
+    return $best
+}
+# Submissions of ANOTHER exam (or the open exam has no key): open the right exam file - found automatically,
+# or chosen by the faculty. Returns $true when the right exam is now open.
+function Switch-ToExamOf($hdr, [string]$path) {
+    $what = "another exam"; if ($hdr) { $what = "'" + [string]$hdr.ExamTitle + "' (" + [string]$hdr.SubjectCode + ")" }
+    $openName = "a new, unsaved exam"; if ($script:ProjectPath) { $openName = "'" + $script:Exam.Title + "'" }
+    if (-not $script:Exam.KeyPrivate) { $openName += ", which has no key" }
+    $cand = Find-ExamFileFor $hdr $path
+    if ($cand) {
+        # Fresh launch / nothing to lose (no saved exam open, no unsaved edits, no key): just open the
+        # right exam for these submissions - no prompt. Only ask when a real exam is open in the app.
+        $throwaway = (-not $script:ProjectPath) -and (-not $script:Dirty) -and (-not $script:Exam.KeyPrivate)
+        if (-not $throwaway) {
+            $r = Show-Msg ("These submissions belong to " + $what + ", but the exam open in the app is " + $openName + ".`r`n`r`nThe right exam file was found:`r`n  " + $cand + "`r`n`r`nOpen it now?") "Question" "YesNo"
+            if ($r -ne "Yes") { return $false }
+        }
+    } else {
+        $r = Show-Msg ("These submissions belong to " + $what + ", but the exam open in the app is " + $openName + ", so it cannot open them.`r`n`r`nClick OK and choose the exam file the room was generated from (saved where you generated the room, or <exam>_FacultyTools\<exam>.exam.json).") "Warning" "OKCancel"
+        if ($r -ne "OK") { return $false }
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = "Choose the exam file of these submissions"; $dlg.Filter = "Exam files (*.exam.json)|*.exam.json"; $dlg.InitialDirectory = $path
+        if ($dlg.ShowDialog($script:EvWin) -ne $true) { return $false }
+        $cand = $dlg.FileName
+    }
+    if (-not (Confirm-Discard)) { return $false }
+    $ex = Import-Project $cand
+    if (-not $ex.KeyPrivate) { [void](Show-Msg ("This exam file has no key either:`r`n  " + $cand + "`r`n`r`nUse the exam file saved after the room was generated, or the one in the <exam>_FacultyTools folder.") "Warning"); return $false }
+    $script:Exam = $ex
+    if ($script:Exam.Questions.Count -eq 0) { [void]$script:Exam.Questions.Add((New-Question $true)) }
+    $script:ProjectPath = $cand; Show-Exam; Set-Status ("Opened: " + $cand)
+    $script:EvRsa = $null; $evTitle.Text = "Evaluate  -  " + $script:Exam.Title
+    return $true
+}
+
 function Open-EvFolder([string]$path) {
     $rsa = $null
     $found = Find-SubmissionFiles $path
     $nSealed = @($found | Where-Object { $_.Extension -eq ".examsub" }).Count
     if ($nSealed -gt 0) {
-        if (-not $script:Exam.KeyPrivate) {
-            # an exam file without its key (e.g. saved before the room was generated): say which file to open
-            Set-EvStatus "This exam file has no key - open the exam file from the exam's _FacultyTools folder."
-            [void](Show-Msg ("Found " + $nSealed + " sealed submission(s), but the exam that is open in the app has no key to open them.`r`n`r`nOpen the exam the room was generated from: in the folder where you generated the exam room, open  <exam>_FacultyTools\<exam>.exam.json  (Open... in the main window), then click 'Evaluate submissions' again.") "Warning")
-            return
+        # the submissions' outside label says which exam they belong to: if that is not the open exam (or the open
+        # exam has no key), open the right exam file first
+        $hdr = Get-SealedHeader (@($found | Where-Object { $_.Extension -eq ".examsub" })[0]).FullName
+        $same = $hdr -and [string]$hdr.SubjectCode -eq [string]$script:Exam.SubjectCode -and [string]$hdr.ExamTitle -eq [string]$script:Exam.Title
+        if (-not $script:Exam.KeyPrivate -or ($hdr -and -not $same)) {
+            if (-not (Switch-ToExamOf $hdr $path)) { Set-EvStatus "These submissions belong to another exam - open its exam file (from where you generated the room, or <exam>_FacultyTools)."; return }
         }
         $rsa = Get-EvKey
         if (-not $rsa) {
@@ -2657,12 +3123,12 @@ function Open-EvFolder([string]$path) {
         $script:EvFolder = $path
         $script:EvList = Load-Submissions $path $rsa
         $evStudents.ItemsSource = (Get-EvRows)
-        $diff = @($script:EvList | Where-Object { $_.ExamCheck -eq "DIFFERENT" }).Count
+        $diff = @($script:EvList | Where-Object { $_.ExamCheck -eq "DIFFERENT" -or $_.ExamCheck -eq "NOT SEALED" }).Count
         $bad = @($script:EvList | Where-Object { $_.Problem }).Count
         $dup = @($script:EvList | Where-Object { $_.Duplicate }).Count
         $msg = [string]$script:EvList.Count + " submission(s) loaded from " + $path
         if ($script:EvList.Count -eq 0) { $msg = "No submissions (*.examsub or *_submission.zip) in " + $path }
-        if ($diff) { $msg += "   -   WARNING: $diff made with a different version of this exam" }
+        if ($diff) { $msg += "   -   WARNING: $diff with CHANGED or different exam files (see each student)" }
         if ($bad) { $msg += "   -   $bad could NOT be opened (see ERROR in the list)" }
         if ($dup) { $msg += "   -   $dup file(s) share an enrollment number (see DUPLICATE)" }
         $open = Find-UnsubmittedRooms $path
@@ -2904,6 +3370,8 @@ $lstQuestions.Add_SelectionChanged({ Invoke-Safe {
 # live updates of the current question
 foreach ($tb in @($txtQTitle, $txtMarks, $txtQText)) { $tb.Add_TextChanged({ if ($script:Loading) { return }; Save-CurrentQuestion; Refresh-AllItems; Mark-Dirty }) }
 $txtStarter.Add_TextChanged({ if ($script:Loading) { return }; Mark-Dirty })
+$txtSetup.Add_TextChanged({ if ($script:Loading) { return }; Mark-Dirty })
+$txtAnswer.Add_TextChanged({ if ($script:Loading) { return }; Mark-Dirty })
 $chkNewMain.Add_Click({ Invoke-Safe { if ($script:Loading) { return }; Save-CurrentQuestion; Refresh-AllItems; Mark-Dirty } })
 $cmbBloom.Add_SelectionChanged({ if ($script:Loading) { return }; Mark-Dirty })
 $cmbCO.Add_SelectionChanged({ if ($script:Loading) { return }; Mark-Dirty })
@@ -3060,6 +3528,7 @@ $tmOk.Add_Click({
 $tmCancel.Add_Click({ $popTime.IsOpen = $false })
 $popTime.Add_KeyDown({ param($s, $e) if ($e.Key -eq "Escape") { $popTime.IsOpen = $false; $e.Handled = $true } })
 $cmbExits.Add_SelectionChanged({ Mark-Dirty })
+$chkStartCode.Add_Checked({ Mark-Dirty }); $chkStartCode.Add_Unchecked({ Mark-Dirty })
 $cmbCOCount.Add_SelectionChanged({ if ($script:Loading) { return }; $script:Exam.COCount = [int]$cmbCOCount.SelectedIndex + 1; Fill-COItems; Mark-Dirty })
 $pwd1.Add_PasswordChanged({ Mark-Dirty })
 $pwd2.Add_PasswordChanged({ Mark-Dirty })

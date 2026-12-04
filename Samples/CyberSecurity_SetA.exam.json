@@ -1,0 +1,126 @@
+{
+    "Format":  "ExamRoomBuilder/2",
+    "Title":  "Cyber Security - Sessional Examination-1",
+    "SubjectCode":  "BET2CS13307",
+    "Institution":  "Gyanmanjari Institute of Technology",
+    "FacultyPasswordHash":  "8f4e9ba0cae166f14cf97cd7243f23dcba14e79ed16f52fcf56f599c3466f87a",
+    "MaxExits":  3,
+    "Paper":  {
+                  "University":  "GYANMANJARI INNOVATIVE UNIVERSITY",
+                  "Institute":  "GYANMANJARI INSTITUTE OF TECHNOLOGY",
+                  "ExamName":  "B.Tech- Sessional Examination-1 Winter-2026",
+                  "SubjectName":  "Cyber Security",
+                  "Date":  "19-09-2026",
+                  "Semester":  "03",
+                  "Time":  "10:30 AM to 1:00 PM",
+                  "SetName":  "A",
+                  "Instructions":  [
+                                       "All Questions are compulsory.",
+                                       "Make suitable assumptions wherever necessary.",
+                                       "Figures to the right indicate full marks."
+                                   ],
+                  "BloomWeightage":  [
+                                         10,
+                                         25,
+                                         25,
+                                         20,
+                                         10,
+                                         10
+                                     ],
+                  "COCount":  6
+              },
+    "Questions":  [
+                      {
+                          "NewMain":  true,
+                          "Title":  "System Information Enumeration in Kali Linux",
+                          "Text":  "[Task – System Information Enumeration in Kali Linux] You have just joined NovaShield Technologies Pvt. Ltd. as a Junior Security Analyst. Your team lead, Mr. Rajan, asks you to profile your Kali Linux workstation before starting any assessment. Display the complete operating system name, version, and kernel details currently running on the machine; locate and display the IP address assigned to the active network interface; show the configured hostname; and display which user account you are currently logged in as. (Write the command used for each part.)",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO1",
+                          "Bloom":  "Remember",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ]
+                      },
+                      {
+                          "NewMain":  false,
+                          "Title":  "File \u0026 Directory Handling in Kali Linux",
+                          "Text":  "[Task – File \u0026 Directory Handling in Kali Linux] Set up a folder named \u0027case_01\u0027 in your home directory. Inside it, create a text file named notes.txt containing a short note of your choice, and verify its contents on the terminal. Demonstrate how to check your current location in the filesystem, and list the folder\u0027s contents with full details (permissions, owner, size, modification date), including hidden files. (Write the command used for each step.)",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO1",
+                          "Bloom":  "Apply",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ]
+                      },
+                      {
+                          "NewMain":  false,
+                          "Title":  "Process \u0026 Network Monitoring in Kali Linux",
+                          "Text":  "[Task – Process \u0026 Network Monitoring in Kali Linux] An employee\u0027s Kali machine is running slow and IT suspects background activity. Display every currently active network connection along with the process using it, and display the full list of currently running processes along with the user who owns each one. (Write the command used for each part.)",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO1",
+                          "Bloom":  "Remember",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ]
+                      },
+                      {
+                          "NewMain":  false,
+                          "Title":  "User \u0026 Permission Management in Kali Linux",
+                          "Text":  "[Task – User \u0026 Permission Management in Kali Linux] A new trainee named \u0027intern01\u0027 needs a personal account on the lab machine with a set password. Add this user account and set Trainee@123 as its password. Then change the permissions of the file case_notes.txt so that only the owner has read/write access, with no access for anyone else. (Write the command used for each step.)",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO1",
+                          "Bloom":  "Remember",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ]
+                      },
+                      {
+                          "NewMain":  true,
+                          "Title":  "File Encryption in Kali Linux",
+                          "Text":  "[Task – File Encryption in Kali Linux] Before sharing a confidential report, it must be protected. Create a file named report.txt in your home directory containing a short summary line of your choice, then encrypt it using GPG symmetric encryption with a passphrase of your choice, and confirm that the encrypted file report.txt.gpg has been created successfully. (Write the command used for each step.)",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO2",
+                          "Bloom":  "Apply",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ]
+                      },
+                      {
+                          "NewMain":  false,
+                          "Title":  "Firewall Hardening in Kali Linux",
+                          "Text":  "[Task – Firewall Hardening in Kali Linux] Before handing this machine over to a client, its network exposure must be locked down. Check whether the UFW (Uncomplicated Firewall) is currently active on the system, and enable it if it is not already running. Add a rule to block all incoming traffic on port 23 (Telnet), and verify that the new rule has been added and is active. (Write the command used for each step.)",
+                          "Type":  "text",
+                          "Marks":  5,
+                          "CO":  "CO2",
+                          "Bloom":  "Apply",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ]
+                      },
+                      {
+                          "NewMain":  false,
+                          "Title":  "Integrity Verification \u0026 Secure Backup in Kali Linux",
+                          "Text":  "[Task – Integrity Verification \u0026 Secure Backup in Kali Linux] Before closing this case file, the report needs a verifiable backup. Generate the SHA-256 checksum of the encrypted file report.txt.gpg and note the value shown. Then create a compressed backup archive (.tar.gz) containing both report.txt.gpg and its checksum, and list the contents of the archive to confirm both files are present. (Write the command used for each step.)",
+                          "Type":  "text",
+                          "Marks":  10,
+                          "CO":  "CO2",
+                          "Bloom":  "Remember",
+                          "Starter":  "",
+                          "Tests":  [
+
+                                    ]
+                      }
+                  ],
+    "LastGenerated":  null
+}
