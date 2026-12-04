@@ -1,7 +1,25 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.6
+## What's new in v0.1.7
+
+- **Database exams - SQL and PL/SQL.** Two new answer types: **Oracle SQL / PL/SQL**
+  (runs on Oracle Database XE through a locked `EXAM_USER` sandbox account - no HOST, file
+  or network access) and **SQLite** practice SQL. Students write and run queries right in
+  the exam room; the F5 split view shows their code on the left and the live result on the
+  right, exactly like C, Java and Python. The faculty's correct answer and any hidden checks
+  stay in the exam file and never reach the students.
+- **Tamper-proof submissions.** Every sealed submission records a fingerprint of the exam and
+  of the exam-room program. In **Evaluate**, a submission whose exam file or room was changed
+  is flagged, and an unsealed file is called out.
+- **Smoother Evaluate.** When the submissions you open belong to an exam that is not open in
+  the app, it finds and opens the right exam file for you automatically - no "no key to open
+  them" dead end.
+- **Optional start code** to gate entry to the exam room, a **Win+V clipboard-history guard**,
+  and PATH fixes so the compilers are always found inside the locked room.
+- Two more sample exams (Cyber Security, Data Structures) and a SQLite step in the lab-PC setup tool.
+
+## v0.1.6
 
 - **Lab PC setup tool** (`lab-setup` folder, also inside `ExamRoom_Software.zip`): an offline installer for
   Python 3.13, Java JDK 21 and GCC/G++ for all users. What a PC already has is **skipped and its version shown**
