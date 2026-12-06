@@ -1,7 +1,17 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.8
+## What's new in v0.1.9
+
+- **Fix: the exam-room editor no longer gets stuck "autosaving" or wrongly reports low disk space.**
+  On some PCs - where antivirus, Windows Search, OneDrive or a backup tool briefly touches the file as
+  it is written - the editor's save could fail to complete even though the disk was fine. The status
+  line then stayed on "modified - autosaving", and pressing Ctrl+S showed a "free disk space" message
+  and could drop the student back to the menu. Saving is now reliable: it completes normally on those
+  PCs, and the disk-space message appears only when the disk is genuinely full. **Recommended for
+  anyone who downloaded v0.1.8.**
+
+## v0.1.8
 
 - **Sealed exam rooms.** One **exam code**, typed when you generate the room, locks the whole
   room - both the questions (`exam.json`) and the exam-room program are encrypted into a single

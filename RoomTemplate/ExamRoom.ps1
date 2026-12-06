@@ -807,16 +807,26 @@ function Mirror-AnswerToStore([string]$path) {
     $sa = Join-Path $script:Store 'answers'
     $dst = Join-Path $sa $leaf
     $dtmp = $dst + '.tmp'
-    for ($i = 0; $i -lt 2; $i++) {
+    $mirrored = $false
+    for ($i = 0; $i -lt 2 -and -not $mirrored; $i++) {
         try {
             if (-not (Test-Path -LiteralPath $sa)) { New-Item -ItemType Directory -Force -Path $sa | Out-Null }
             # write a temp copy first, then swap atomically: a failed/partial copy can never truncate the last
-            # good recovery copy (same safety as Save-AnswerLines's write-then-swap).
+            # good recovery copy (same safety as Save-AnswerLines's write-then-swap). ignoreMetadataErrors=$true
+            # avoids spurious Replace failures from attribute/ACL merges.
             Copy-Item -LiteralPath $path -Destination $dtmp -Force -ErrorAction Stop
-            if (Test-Path -LiteralPath $dst) { [System.IO.File]::Replace($dtmp, $dst, $null) } else { [System.IO.File]::Move($dtmp, $dst) }
-            $script:StoreMirrorWarned = $false
-            return
+            if (Test-Path -LiteralPath $dst) { [System.IO.File]::Replace($dtmp, $dst, $null, $true) } else { [System.IO.File]::Move($dtmp, $dst) }
+            $mirrored = $true
         } catch { Start-Sleep -Milliseconds 100 }
+    }
+    if (-not $mirrored) {
+        # atomic swap kept failing (AV / indexer briefly holding the temp) - copy straight over the recovery copy.
+        try { Copy-Item -LiteralPath $path -Destination $dst -Force -ErrorAction Stop; $mirrored = $true } catch { }
+    }
+    if ($mirrored) {
+        try { if (Test-Path -LiteralPath $dtmp) { Remove-Item -LiteralPath $dtmp -Force -ErrorAction SilentlyContinue } } catch { }
+        $script:StoreMirrorWarned = $false
+        return
     }
     # The crash-recovery backup could NOT be written (recovery disk full / locked). The answer IS saved locally,
     # but in a SEALED room (volatile temp run folder) it is not crash-safe until this succeeds - warn once so the
@@ -1055,16 +1065,29 @@ function Save-AnswerLines([string]$path, $lines) {
         try { [System.IO.File]::WriteAllLines($tmp, $data, $Utf8NoBom); $wrote = $true } catch { Start-Sleep -Milliseconds 120 }
     }
     if (-not $wrote) { return $false }
-    # 2) atomically swap it in (retry). Replace/Move leave the ORIGINAL intact if they fail, so on repeated
-    #    failure we still have both the old answer (at $path) and the new content (at $path.tmp) - nothing lost.
-    for ($i = 0; $i -lt 3; $i++) {
+    # 2) swap it in. An atomic Replace leaves the ORIGINAL intact if it fails, but antivirus / Windows Search /
+    #    OneDrive / a backup agent routinely hold a brief handle on the just-written .tmp, which makes
+    #    File.Replace throw; ignoreMetadataErrors=$true also avoids the common ACL/attribute-merge failure.
+    #    If the swap still won't take, fall back to writing straight to the file (what the room did before the
+    #    atomic rewrite). The new content is safe in $tmp AND in memory the whole time, so the fallback never
+    #    risks the student's work - and a save that reliably SUCCEEDS when there is disk space is what an exam
+    #    needs. We only report failure (and the "free disk space" message) when even a direct write throws.
+    $swapped = $false
+    for ($i = 0; $i -lt 3 -and -not $swapped; $i++) {
         try {
-            if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($tmp, $path, $null) } else { [System.IO.File]::Move($tmp, $path) }
-            Mirror-AnswerToStore $path   # keep a crash-proof copy in the stable per-attempt store
-            return $true
+            if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($tmp, $path, $null, $true) } else { [System.IO.File]::Move($tmp, $path) }
+            $swapped = $true
         } catch { Start-Sleep -Milliseconds 120 }
     }
-    return $false   # swap kept failing (file locked?): original answer preserved, new content left in .tmp
+    if (-not $swapped) {
+        try { [System.IO.File]::WriteAllLines($path, $data, $Utf8NoBom); $swapped = $true } catch { }
+    }
+    if ($swapped) {
+        try { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } } catch { }
+        Mirror-AnswerToStore $path   # keep a crash-proof copy in the stable per-attempt store (best-effort)
+        return $true
+    }
+    return $false   # even a direct write failed (disk truly full / no permission): original left as-is, content still in .tmp
 }
 
 # Fallback line-by-line editor (used only if the full-screen editor cannot run,
