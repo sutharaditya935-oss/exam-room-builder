@@ -2130,8 +2130,8 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
         # ship the PATH-repair fix in EVERY student room so a student whose laptop has a broken system
         # PATH (room closes instantly / "powershell not found") can fix it without faculty help. These
         # survive sealing (Seal-RoomFolder removes only exam.json + ExamRoom.ps1), so sealed rooms get it too.
-        if (Test-Path -LiteralPath $RepairBatPath) { Copy-Item -LiteralPath $RepairBatPath -Destination (Join-Path $studentDir "Repair_PATH.bat") -Force }
-        if (Test-Path -LiteralPath $RepairPs1Path) { Copy-Item -LiteralPath $RepairPs1Path -Destination (Join-Path $studentDir "Repair_PATH.ps1") -Force }
+        if ($RepairBatPath -and (Test-Path -LiteralPath $RepairBatPath)) { Copy-Item -LiteralPath $RepairBatPath -Destination (Join-Path $studentDir "Repair_PATH.bat") -Force }
+        if ($RepairPs1Path -and (Test-Path -LiteralPath $RepairPs1Path)) { Copy-Item -LiteralPath $RepairPs1Path -Destination (Join-Path $studentDir "Repair_PATH.ps1") -Force }
         Compress-Archive -Path (Join-Path $studentDir "*") -DestinationPath $studentZip -Force
 
         # ---- faculty folder: the full exam (test cases + the key that opens sealed submissions) ----
