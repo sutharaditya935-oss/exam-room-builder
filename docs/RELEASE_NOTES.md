@@ -1,7 +1,24 @@
 **Exam Room Builder** - create exams, print GMIU-style question papers, run them in a locked exam room on
 lab PCs, and evaluate the sealed submissions. Windows 10 and 11, nothing to install, no internet connection.
 
-## What's new in v0.1.7
+## What's new in v0.1.8
+
+- **Sealed exam rooms.** One **exam code**, typed when you generate the room, locks the whole
+  room - both the questions (`exam.json`) and the exam-room program are encrypted into a single
+  file and cannot be read or edited until you announce the code at the start of the exam. The
+  student types the code once; the room unlocks, runs, and removes itself after the final submit.
+- **Never lose answers to a crash.** The room now keeps a private backup of each saved answer on
+  the PC and restores it automatically if the PC loses power, the window is closed, or the room is
+  restarted - the student picks up their saved work. The backup is removed on the final submit.
+- **"Room won't start" self-fix in every room.** Each student room now ships `Repair_PATH`, a
+  one-click fix for the PowerShell / PATH problems that occasionally stop a room starting on a lab PC.
+- **Reliability and fairness fixes:** a saved answer is never truncated by a full disk; a submission
+  is never deleted before it is safely copied out; the editor no longer freezes if a program ignores
+  its input; SQLite answers compare correctly; grading can't hang on a stuck program; the whole-class
+  marks sheet is written safely; and a program that prints the right output but then crashes is
+  flagged for the faculty.
+
+## v0.1.7
 
 - **Database exams - SQL and PL/SQL.** Two new answer types: **Oracle SQL / PL/SQL**
   (runs on Oracle Database XE through a locked `EXAM_USER` sandbox account - no HOST, file
