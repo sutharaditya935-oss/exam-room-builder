@@ -88,7 +88,7 @@ jobs:
           $stage = "release\ExamRoom_Software"
           New-Item -ItemType Directory "$stage\RoomTemplate", "$stage\Samples" -Force | Out-Null
           Copy-Item "Exam Room Builder.bat", "ExamBuilder.ps1", "README.txt", "LICENSE" $stage
-          Copy-Item "RoomTemplate\ExamRoom.ps1" "$stage\RoomTemplate"
+          Copy-Item "RoomTemplate\ExamRoom.ps1", "RoomTemplate\launch.ps1", "RoomTemplate\seal_core.ps1", "RoomTemplate\Repair_PATH.bat", "RoomTemplate\Repair_PATH.ps1" "$stage\RoomTemplate"
           Copy-Item "Samples\*.exam.json" "$stage\Samples"
           # the offline lab-PC setup tool (scripts only - the installers are downloaded separately)
           New-Item -ItemType Directory "$stage\lab-setup" -Force | Out-Null

@@ -14,6 +14,10 @@ Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $AppName      = "Exam Room Builder"
 $AppDir       = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 $TemplatePath = Join-Path $AppDir "RoomTemplate\ExamRoom.ps1"
+$SealCorePath = Join-Path $AppDir "RoomTemplate\seal_core.ps1"   # PBKDF2-SHA512 + AES + HMAC (shared with the student launcher)
+$LaunchPath   = Join-Path $AppDir "RoomTemplate\launch.ps1"      # student-side unlock launcher for a sealed room
+$RepairBatPath = Join-Path $AppDir "RoomTemplate\Repair_PATH.bat" # shipped in every student room: fixes a broken system PATH if the room won't start
+$RepairPs1Path = Join-Path $AppDir "RoomTemplate\Repair_PATH.ps1"
 $Utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 
 function Show-Msg([string]$text, [string]$icon = "Information", [string]$buttons = "OK") {
@@ -125,6 +129,62 @@ function Select-Folder([string]$title, [string]$startFolder, $owner) {
     }
 }
 if (-not (Test-Path -LiteralPath $TemplatePath)) { throw "The room template is missing: $TemplatePath" }
+if (Test-Path -LiteralPath $SealCorePath) { . $SealCorePath }   # load Protect-Sealed / Unprotect-Sealed for the room-lock feature
+
+# Lock an already-generated student room folder behind an exam code: pack exam.json + ExamRoom.ps1 into
+# room.sealed (authenticated encryption, key from the code), ship the launcher, and remove the plaintext.
+function Seal-RoomFolder([string]$studentDir, [string]$studentZip, [string]$code) {
+    if (-not (Get-Command Protect-Sealed -ErrorAction SilentlyContinue)) { throw "seal_core.ps1 is missing from RoomTemplate." }
+    $examPath = Join-Path $studentDir "exam.json"
+    $roomPath = Join-Path $studentDir "ExamRoom.ps1"
+    if (-not (Test-Path -LiteralPath $examPath) -or -not (Test-Path -LiteralPath $roomPath)) { throw "room files not found to lock." }
+    $payload = [ordered]@{
+        examjson = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($examPath))
+        roomps1  = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($roomPath))
+    }
+    $plain  = [System.Text.Encoding]::UTF8.GetBytes(($payload | ConvertTo-Json -Compress))
+    $sealed = Protect-Sealed $plain $code
+    ($sealed | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $studentDir "room.sealed") -Encoding UTF8
+    # Fold seal_core.ps1 INTO launch.ps1 as a gzip+base64 blob, so the student room ships ONE launcher and
+    # no separate, obviously-editable seal_core.ps1. (Obfuscation only - it never needs a secret to run, so it
+    # cannot be truly encrypted; but editing it still only BREAKS the opener, never reveals the exam.)
+    $scBytes = [System.Text.Encoding]::UTF8.GetBytes([System.IO.File]::ReadAllText($SealCorePath))
+    $ms = New-Object System.IO.MemoryStream
+    $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Compress)
+    $gz.Write($scBytes, 0, $scBytes.Length); $gz.Close()
+    $blob = [Convert]::ToBase64String($ms.ToArray()); $ms.Dispose()
+    $bootstrap = @'
+$b=[Convert]::FromBase64String('__BLOB__')
+$ms=New-Object System.IO.MemoryStream(,$b)
+$gz=New-Object System.IO.Compression.GZipStream($ms,[System.IO.Compression.CompressionMode]::Decompress)
+$rd=New-Object System.IO.StreamReader($gz)
+. ([ScriptBlock]::Create($rd.ReadToEnd()))
+$rd.Dispose();$gz.Dispose();$ms.Dispose()
+'@.Replace('__BLOB__', $blob)
+    $launchText = [System.IO.File]::ReadAllText($LaunchPath).Replace('#__SEALCORE_BOOTSTRAP__', $bootstrap)
+    if ($launchText -notmatch [regex]::Escape($blob.Substring(0, [Math]::Min(16, $blob.Length)))) { throw "launch.ps1 has no #__SEALCORE_BOOTSTRAP__ marker - reinstall Exam Room Builder." }
+    [System.IO.File]::WriteAllText((Join-Path $studentDir "launch.ps1"), $launchText, $Utf8NoBom)
+    # the sealed Start_Exam.bat runs launch.ps1 (which asks for the code) instead of ExamRoom.ps1 directly
+    $bat = @(
+        '@echo off',
+        'set "EXAMPS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"',
+        'if not exist "%EXAMPS%" set "EXAMPS=powershell"',
+        'if not exist "%~dp0launch.ps1" goto missing',
+        '"%EXAMPS%" -ExecutionPolicy Bypass -NoProfile -STA -File "%~dp0launch.ps1"',
+        'goto :eof',
+        ':missing',
+        'echo.',
+        'echo   launch.ps1 was not found next to this file. Extract the whole exam zip first.',
+        'echo.',
+        'pause') -join "`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $studentDir "Start_Exam.bat"), $bat, $Utf8NoBom)
+    # remove the plaintext room: only room.sealed + launcher remain
+    Remove-Item -LiteralPath $examPath -Force
+    Remove-Item -LiteralPath $roomPath -Force
+    # rebuild the student zip from the now-sealed folder
+    if ($studentZip -and (Test-Path -LiteralPath $studentZip)) { Remove-Item -LiteralPath $studentZip -Force }
+    if ($studentZip) { Compress-Archive -Path (Join-Path $studentDir "*") -DestinationPath $studentZip -Force }
+}
 
 # ---------------- data ----------------
 $TypeCodes   = @("java", "c", "cpp", "python", "sql", "oracle", "text")
@@ -904,6 +964,9 @@ $UiStyles
                 <PasswordBox x:Name="pwd2" Grid.Column="2" ToolTip="Type it again"/>
               </Grid>
               <TextBlock x:Name="lblPwd" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+              <TextBlock Style="{StaticResource Lbl}" Text="Exam code  (optional - locks the whole room)" Margin="0,10,0,4"/>
+              <TextBox x:Name="txtRoomCode" ToolTip="Students type this code to OPEN the exam room."/>
+              <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0" TextWrapping="Wrap" Text="Students type this to OPEN the room. exam.json and ExamRoom.ps1 are encrypted into room.sealed - they cannot be read or edited without it. Leave blank for a normal (unlocked) room. When set, you do NOT need the Start code."/>
             </StackPanel>
           </TabItem>
           <TabItem x:Name="tabPaper" Header="Question paper">
@@ -1123,7 +1186,7 @@ $UiStyles
 
 $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 foreach ($n in @("btnNew","btnOpen","btnSave","btnSaveAs","btnEvaluate","btnGenerate","btnPaper","txtStatus","txtTitle","txtSubject","cmbExits","chkStartCode",
-                 "txtInstitution","pwd1","pwd2","lblPwd","txtUniversity","txtInstitute","txtExamName","txtSubjectName","txtDate","btnDate","popDate","calDate","btnDateToday",
+                 "txtInstitution","pwd1","pwd2","lblPwd","txtRoomCode","txtUniversity","txtInstitute","txtExamName","txtSubjectName","txtDate","btnDate","popDate","calDate","btnDateToday",
                  "txtSemester","txtSet","txtTime","btnTime","popTime","tmFromH","tmFromM","tmFromAP","tmToH","tmToM","tmToAP",
                  "tmD60","tmD90","tmD120","tmD180","tmPreview","tmCancel","tmOk","txtInstructions","wb0","wb1","wb2","wb3","wb4","wb5","cmbCOCount",
                  "tabRoom","tabPaper","btnAddMain","btnAddSub","btnRemoveQ","btnUpQ","btnDownQ","lblTotal",
@@ -1315,7 +1378,7 @@ function Show-Exam {
         $txtTitle.Text = $e.Title; $txtSubject.Text = $e.SubjectCode; $txtInstitution.Text = $e.Institution
         $cmbExits.SelectedIndex = [Math]::Min(4, [Math]::Max(0, [int]$e.MaxExits - 1))
         $chkStartCode.IsChecked = [bool]$e.UseStartCode
-        $pwd1.Password = ""; $pwd2.Password = ""
+        $pwd1.Password = ""; $pwd2.Password = ""; $txtRoomCode.Text = ""
         $txtUniversity.Text = $e.University; $txtInstitute.Text = $e.Institute; $txtExamName.Text = $e.ExamName
         $txtSubjectName.Text = $e.SubjectName; $txtDate.Text = $e.Date; $txtSemester.Text = $e.Semester
         $txtTime.Text = $e.Time; $txtSet.Text = $e.SetName; $txtInstructions.Text = $e.Instructions
@@ -1919,10 +1982,28 @@ function Generate-Room {
         if ($r -ne "Yes") { return }
         foreach ($x in $existing) { Remove-Item -LiteralPath $x -Recurse -Force }
     }
+    # OPTIONAL: lock the ENTIRE room behind one exam code (encrypts exam.json + ExamRoom.ps1 into
+    # room.sealed). The code comes from the "Exam code" field on the Exam room tab; a room lock supersedes
+    # the per-question Start code, so students only ever face ONE code (two codes would be confusing).
+    $script:LastSealCode = ""
+    $sealCode = [string]$txtRoomCode.Text
+    $sealing = ($sealCode -and $sealCode.Trim())
+    if ($sealing) { $sealCode = $sealCode.Trim() }
+
+    # when locking the whole room, skip the separate Start code so students never face two codes
+    $savedUseStart = $script:Exam.UseStartCode
+    if ($sealing) { $script:Exam.UseStartCode = $false }
     $window.Cursor = [System.Windows.Input.Cursors]::Wait
     try { [void](Build-ExamRoomFiles $studentDir $studentZip $facultyDir $safe) }
-    finally { $window.Cursor = $null }
+    finally { $window.Cursor = $null; $script:Exam.UseStartCode = $savedUseStart }
     $script:Dirty = $true; Update-WindowTitle
+
+    if ($sealing) {
+        $window.Cursor = [System.Windows.Input.Cursors]::Wait
+        try { Seal-RoomFolder $studentDir $studentZip $sealCode; $script:LastSealCode = $sealCode; Set-Status "Exam room locked with a code." }
+        catch { [void](Show-Msg ("The room was generated but could NOT be locked with a code:`r`n" + $_.Exception.Message) "Warning") }
+        finally { $window.Cursor = $null }
+    }
     # the exam now holds the key that opens this room's sealed submissions: save it right away, so the key
     # is never lost by closing the app without saving (Evaluate needs it)
     $savedMsg = ""
@@ -1938,8 +2019,10 @@ function Generate-Room {
     if ($script:Exam.LastGenerated -and $script:Exam.LastGenerated.StartCode) {
         $codeMsg = "`r`n`r`nEXAM START CODE:   " + $script:Exam.LastGenerated.StartCode + "`r`nAnnounce it when the exam starts (students cannot read the questions without it). It is also in " + (Join-Path $facultyDir "START_CODE.txt") + " and in your exam file."
     }
+    $sealMsg = ""
+    if ($script:LastSealCode) { $sealMsg = "`r`n`r`nROOM LOCK CODE:   " + $script:LastSealCode + "`r`nThe whole room is encrypted into room.sealed. Students type this code to open it (announce it at exam start). Without it, exam.json and ExamRoom.ps1 cannot be read or edited." }
     $r = Show-Msg ("The exam room is ready.`r`n`r`nFOR STUDENTS (copy to the lab PCs):`r`n  " + $studentDir + "`r`n  " + $studentZip +
-                   "`r`n`r`nFOR YOU ONLY (evaluate submissions):`r`n  " + $facultyDir + $savedMsg + $codeMsg +
+                   "`r`n`r`nFOR YOU ONLY (evaluate submissions):`r`n  " + $facultyDir + $savedMsg + $codeMsg + $sealMsg +
                    "`r`n`r`nOpen the folder now?") "Information" "YesNo"
     if ($r -eq "Yes") { Start-Process explorer.exe -ArgumentList ('"' + $out + '"') }
 }
@@ -2005,6 +2088,11 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             ("  This exam has " + $script:Exam.Questions.Count + " question part(s), " + $total + " marks in total."), "",
             "HOW TO START",
             "  Double-click  Start_Exam.bat . Enter your enrollment number and name.", "",
+            "IF THE ROOM WON'T START (it closes at once, or says powershell / path not found)",
+            "  This is almost always a broken Windows PATH on the PC. Double-click",
+            "  Repair_PATH.bat in this folder and click 'Yes' when it asks for administrator",
+            "  rights. It makes a backup first and only puts back the Windows folders in PATH -",
+            "  nothing else is changed. RESTART the laptop, then start the exam again.", "",
             "EXAM RULES",
             "  The exam window is maximized and kept on top. If you LEAVE it (Alt+Tab,",
             "  another app or tab), your exam is LOCKED immediately: the window shows",
@@ -2039,11 +2127,17 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
             "  Hand the .examsub file to your faculty. It cannot be opened or changed.")
         if ($startCode) { $ins += @("", "START CODE", "  The questions are locked until the exam starts. When you open the exam room it asks", "  for the EXAM START CODE - your faculty announces it in the exam hall.") }
         Write-TextFile (Join-Path $studentDir "STUDENT_INSTRUCTIONS.txt") $ins
+        # ship the PATH-repair fix in EVERY student room so a student whose laptop has a broken system
+        # PATH (room closes instantly / "powershell not found") can fix it without faculty help. These
+        # survive sealing (Seal-RoomFolder removes only exam.json + ExamRoom.ps1), so sealed rooms get it too.
+        if (Test-Path -LiteralPath $RepairBatPath) { Copy-Item -LiteralPath $RepairBatPath -Destination (Join-Path $studentDir "Repair_PATH.bat") -Force }
+        if (Test-Path -LiteralPath $RepairPs1Path) { Copy-Item -LiteralPath $RepairPs1Path -Destination (Join-Path $studentDir "Repair_PATH.ps1") -Force }
         Compress-Archive -Path (Join-Path $studentDir "*") -DestinationPath $studentZip -Force
 
         # ---- faculty folder: the full exam (test cases + the key that opens sealed submissions) ----
+        # NOTE: the exam.json here is written later (after LastGenerated is set) so the _FacultyTools copy
+        # carries the tamper-detection baseline too; see below.
         New-Item -ItemType Directory -Path $facultyDir | Out-Null
-        [System.IO.File]::WriteAllText((Join-Path $facultyDir ($safe + ".exam.json")), (ConvertTo-ProjectJson), $Utf8NoBom)
         Write-TextFile (Join-Path $facultyDir "FACULTY_README.txt") @(
             ("FACULTY - " + $script:Exam.Title), "",
             "Do NOT give this folder to students.", "",
@@ -2061,6 +2155,9 @@ function Build-ExamRoomFiles([string]$studentDir, [string]$studentZip, [string]$
         $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $studentDir "exam.json")).Hash.ToLower()
         $roomSha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $studentDir "ExamRoom.ps1")).Hash.ToLower()
         $script:Exam.LastGenerated = [ordered]@{ At = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"); Folder = (Split-Path $studentDir -Parent); ExamSha256 = $sha; RoomSha256 = $roomSha; StartCode = $startCode }
+        # write the faculty exam file NOW (after LastGenerated is set) so the _FacultyTools copy carries the
+        # tamper-detection baseline (ExamSha256 / RoomSha256), not just the separately-saved project file.
+        [System.IO.File]::WriteAllText((Join-Path $facultyDir ($safe + ".exam.json")), (ConvertTo-ProjectJson), $Utf8NoBom)
         if ($startCode) {
             Write-TextFile (Join-Path $facultyDir "START_CODE.txt") @(("EXAM START CODE - " + $script:Exam.Title), "", ("    " + $startCode), "",
                 "The questions in this exam room are encrypted with this code.",
@@ -2095,11 +2192,25 @@ function Invoke-Program([string]$exe, [string]$arguments, [string]$dir, [string]
     catch { return @{ Out = ""; Err = $_.Exception.Message; ExitCode = -1; TimedOut = $false; StartFailed = $true } }
     finally { if ($oldIn) { try { [Console]::InputEncoding = $oldIn } catch { } } }
     $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
+    # Feed stdin WITHOUT blocking the timeout. A synchronous Write() blocks once the OS pipe buffer fills if
+    # the program never reads its input, so WaitForExit (and the timeout) would never be reached and grading
+    # would hang. Write asynchronously and wait at most the run budget; if the write can't drain, the program
+    # is stuck - kill it and report a timeout.
+    $stdinStuck = $false
     try {
         $bs = $p.StandardInput.BaseStream
-        if ($inputText) { $bytes = $Utf8NoBom.GetBytes($inputText); $bs.Write($bytes, 0, $bytes.Length); $bs.Flush() }
-        $bs.Close()
+        if ($inputText) {
+            $bytes = $Utf8NoBom.GetBytes($inputText)
+            $wTask = $bs.WriteAsync($bytes, 0, $bytes.Length)
+            if (-not $wTask.Wait($timeoutSec * 1000)) { try { $p.Kill() } catch { }; $stdinStuck = $true }
+            else { $bs.Flush() }
+        }
+        if (-not $stdinStuck) { $bs.Close() }
     } catch { }
+    if ($stdinStuck) {
+        [void]$p.WaitForExit(3000)
+        return @{ Out = $outTask.Result; Err = $errTask.Result; ExitCode = -1; TimedOut = $true; StartFailed = $false }
+    }
     $finished = $p.WaitForExit($timeoutSec * 1000)
     if (-not $finished) { try { $p.Kill() } catch { }; [void]$p.WaitForExit(3000) }
     $code = -1; if ($finished) { $code = $p.ExitCode }
@@ -2135,7 +2246,9 @@ function Test-SqlAnswer($q, [string]$srcPath) {
         elseif ($model.Trim()) {
             $m = Invoke-Sql $exe $q.Setup $model $check $SqliteArgsTest
             if ($m.Err.Trim()) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": YOUR correct answer gives an error - fix it in the exam file:`n" + $m.Err.Trim()); continue }
-            $want = Get-OracleNormalized $m.Out
+            # normalize the model answer the SAME way as the student's output (below) - using the Oracle
+            # whitespace-collapsing normalizer here made identical SQLite output compare unequal (e.g. 'a  b').
+            $want = Get-NormalizedOutput $m.Out
         } else { $res.NotRun++; $det += ("Test " + ($i + 1) + ": no expected output and no correct answer - skipped"); continue }
         $r = Invoke-Sql $exe $q.Setup $student $check $SqliteArgsTest
         if ($r.StartFailed) { $res.NotRun++; $det += ("Test " + ($i + 1) + ": COULD NOT RUN SQLite on this PC"); continue }
@@ -2256,7 +2369,14 @@ function Test-Answer($q, [string]$srcPath, [string]$workDir) {
         }
         $got = Get-NormalizedOutput $r.Out; $want = Get-NormalizedOutput $t.Expected
         $ok = (-not $r.TimedOut) -and ($got -ceq $want)
-        if ($ok) { $res.Passed++; $det += ("Test " + ($i + 1) + ": PASS") }
+        if ($ok) {
+            $res.Passed++
+            # output-only grading PASSes this, but flag a non-zero exit so the faculty can see the program
+            # crashed/threw AFTER printing the right output and judge it by hand.
+            $flag = ""
+            if ($r.ExitCode -ne 0) { $flag = "  (NOTE: output matched but the program exited with code " + $r.ExitCode + " - it may have crashed after printing; check by hand)" }
+            $det += ("Test " + ($i + 1) + ": PASS" + $flag)
+        }
         else {
             $why = ""
             if ($r.TimedOut) { $why = "  (stopped after 10 seconds - endless loop or waiting for input?)" }
@@ -2457,7 +2577,13 @@ function Save-AllMarks($students, [string]$folder) {
         [System.IO.File]::WriteAllText((Join-Path $evalDir ($st.Enroll + "_evaluation.txt")), $text, $Utf8NoBom)
         $written++
     }
-    [System.IO.File]::WriteAllText((Get-MarksFilePath $folder), ($o | ConvertTo-Json -Depth 6), $Utf8NoBom)
+    # write the class marks atomically (temp file + swap) so a disk-full or crash mid-write can never truncate
+    # and destroy the existing marks JSON - the only saved copy of the whole class's grades. Replace also keeps
+    # the previous version as a .bak.
+    $marksPath = Get-MarksFilePath $folder
+    $marksTmp = $marksPath + ".tmp"
+    [System.IO.File]::WriteAllText($marksTmp, ($o | ConvertTo-Json -Depth 6), $Utf8NoBom)
+    if (Test-Path -LiteralPath $marksPath) { [System.IO.File]::Replace($marksTmp, $marksPath, ($marksPath + ".bak")) } else { [System.IO.File]::Move($marksTmp, $marksPath) }
     # keep the common class marks sheet up to date (one row per student)
     $script:ClassSheetError = ""
     try { Export-MarksSheet $students (Get-ClassSheetPath $folder) }

@@ -17,6 +17,9 @@ $AnsDir    = Join-Path $Room "answers"
 $SubDir    = Join-Path $Room "SUBMISSION"
 $StateFile = Join-Path $Room ".state.json"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)   # answer files are written without a BOM (javac rejects one)
+$Store     = $null                                         # stable per-attempt answer store (set once the student's enrollment is known)
+$StoreRestoreFailed = $null                                # question files whose recovery copy could not be restored this session (protected from overwrite)
+$StoreMirrorWarned  = $false                               # true once we've warned that the crash-recovery backup can't be written
 
 # ==================== look ====================
 # A calm, modern dark palette. Uses 24-bit colour (Windows Terminal and Windows 10/11 consoles); on an
@@ -747,6 +750,87 @@ function Reset-AnswerFolder {
     if ($planted.Count) { Write-ExamNotice ([string]$planted.Count + " file(s) found in the answers folder before the exam started were removed: " + (($planted | ForEach-Object Name) -join ", ")) }
 }
 
+# ---- stable per-attempt answer store -------------------------------------------------------------
+# A sealed room decrypts into a throwaway %TEMP% folder that is deleted when the room exits, so a crash,
+# a power cut, or the student closing the window would lose answers that were never finally submitted.
+# To survive that, each saved answer is MIRRORED into a stable per-student folder under %LOCALAPPDATA%
+# and RESTORED when the SAME student re-enters this exam on this PC. The folder is removed on a final
+# submit (Destroy-Room), and any abandoned folder is purged after 7 days so plaintext answers never linger.
+# Only known question files are mirrored/restored - never arbitrary files, so it cannot be used to plant answers.
+function Set-AttemptStore($st) {
+    try {
+        if (-not $st.Enroll) { $script:Store = $null; return }
+        if (-not $ExamSha256 -or $ExamSha256.Length -lt 16) { $script:Store = $null; return }
+        $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ExamRoomBuilder\attempts'
+        if (Test-Path -LiteralPath $root) {
+            foreach ($d in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+                # judge "abandoned" by the most RECENT activity, not by when the folder was first created: answers
+                # are saved into the 'answers' subfolder (updating its timestamp), so a long attempt whose folder
+                # was created >7 days ago is NOT purged while it is still being saved into.
+                $act = $d.LastWriteTime
+                $ad = Join-Path $d.FullName 'answers'
+                if (Test-Path -LiteralPath $ad) { $t = (Get-Item -LiteralPath $ad).LastWriteTime; if ($t -gt $act) { $act = $t } }
+                if ($act -lt (Get-Date).AddDays(-7)) { try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop } catch { } }
+            }
+        }
+        $script:Store = Join-Path $root (($ExamSha256.Substring(0, 16)) + '_' + $st.Enroll)
+        $sa = Join-Path $script:Store 'answers'
+        if (-not (Test-Path -LiteralPath $sa)) { New-Item -ItemType Directory -Force -Path $sa | Out-Null }
+    } catch { $script:Store = $null }
+}
+function Restore-AttemptStore {
+    if (-not $script:Store) { return }
+    $script:StoreRestoreFailed = New-Object 'System.Collections.Generic.HashSet[string]'
+    try {
+        $sa = Join-Path $script:Store 'answers'
+        $restored = 0; $failed = 0
+        foreach ($q in $Questions) {
+            $src = Join-Path $sa $q.File
+            if (-not (Test-Path -LiteralPath $src)) { continue }
+            $ok = $false
+            for ($i = 0; $i -lt 3 -and -not $ok; $i++) {
+                try { Copy-Item -LiteralPath $src -Destination (Join-Path $AnsDir $q.File) -Force -ErrorAction Stop; $ok = $true } catch { Start-Sleep -Milliseconds 150 }
+            }
+            if ($ok) { $restored++ } else { $failed++; [void]$script:StoreRestoreFailed.Add($q.File) }
+        }
+        if ($restored -gt 0) { Write-ExamNotice ("Your answers from an interrupted session were restored (" + $restored + " file(s)).") }
+        # a stored answer we could NOT read right now (locked file) is PROTECTED below from being overwritten,
+        # so a silent restore failure can never let a later save clobber the only surviving copy.
+        if ($failed -gt 0) { Write-ExamNotice ("WARNING: " + $failed + " earlier answer(s) could NOT be restored yet and are protected from being overwritten - tell your invigilator before you continue.") }
+    } catch { }
+}
+function Mirror-AnswerToStore([string]$path) {
+    if (-not $script:Store) { return }
+    $leaf = Split-Path $path -Leaf
+    # never overwrite a recovery copy we FAILED to restore this session - that stored answer may be its only copy
+    if ($script:StoreRestoreFailed -and $script:StoreRestoreFailed.Contains($leaf)) { return }
+    $sa = Join-Path $script:Store 'answers'
+    $dst = Join-Path $sa $leaf
+    $dtmp = $dst + '.tmp'
+    for ($i = 0; $i -lt 2; $i++) {
+        try {
+            if (-not (Test-Path -LiteralPath $sa)) { New-Item -ItemType Directory -Force -Path $sa | Out-Null }
+            # write a temp copy first, then swap atomically: a failed/partial copy can never truncate the last
+            # good recovery copy (same safety as Save-AnswerLines's write-then-swap).
+            Copy-Item -LiteralPath $path -Destination $dtmp -Force -ErrorAction Stop
+            if (Test-Path -LiteralPath $dst) { [System.IO.File]::Replace($dtmp, $dst, $null) } else { [System.IO.File]::Move($dtmp, $dst) }
+            $script:StoreMirrorWarned = $false
+            return
+        } catch { Start-Sleep -Milliseconds 100 }
+    }
+    # The crash-recovery backup could NOT be written (recovery disk full / locked). The answer IS saved locally,
+    # but in a SEALED room (volatile temp run folder) it is not crash-safe until this succeeds - warn once so the
+    # student can free disk space; a later save that succeeds clears the warning.
+    if (-not $script:StoreMirrorWarned) { $script:StoreMirrorWarned = $true; Write-ExamNotice "WARNING: could not save a crash-recovery backup of your answer (disk full?). Your work is saved for now - free some disk space to protect it if the PC restarts, and tell your invigilator." }
+}
+function Clear-AttemptStore {
+    # If some recovery answers could NOT be restored this session, the stored copy may be the ONLY copy of that
+    # work - do NOT delete the store on submit/collect; keep it for manual recovery (it is purged after 7 days).
+    if ($script:StoreRestoreFailed -and $script:StoreRestoreFailed.Count -gt 0) { return }
+    if ($script:Store) { try { Remove-Item -LiteralPath $script:Store -Recurse -Force -ErrorAction Stop } catch { } }
+    $script:Store = $null
+}
+
 # ---- screen pieces: header panel, thin rules, tinted notice bands, key chips ----
 function Get-ScreenWidth { try { return [Math]::Max(40, [Console]::WindowWidth - 1) } catch { return 79 } }
 $Bullet = [string][char]0x00B7      # middle dot
@@ -863,8 +947,15 @@ function Build-SubmissionZip($st, [string]$when, [bool]$terminated, [string]$kin
 function Destroy-Room([string]$sealedPath, [string]$why) {
     Stop-FocusWatch
     Clear-PcRecord                 # the exam on this PC is finished: the next student starts clean
+    Clear-AttemptStore             # final submit done: remove this student's crash-recovery answer copy
     $final = Join-Path $ScriptDir (Split-Path $sealedPath -Leaf)
-    Move-Item -LiteralPath $sealedPath -Destination $final -Force
+    # Move the sealed submission OUT of Room_Data before we delete Room_Data. The room sets no
+    # ErrorActionPreference, so a failed Move-Item would NOT stop the script - it would fall through to the
+    # Remove-Item below and destroy the student's only submission along with the folder. So force a terminating
+    # move, fall back to a copy, and ONLY delete Room_Data if the file is verifiably safe at $final.
+    try { Move-Item -LiteralPath $sealedPath -Destination $final -Force -ErrorAction Stop }
+    catch { try { Copy-Item -LiteralPath $sealedPath -Destination $final -Force -ErrorAction Stop } catch { } }
+    $relocated = (Test-Path -LiteralPath $final)
     # ---- submission receipt: SHA-256 fingerprint of the sealed file ----
     # The faculty app shows the same fingerprint for the file it evaluates. If the receipt and the
     # faculty's fingerprint match, it is byte for byte the file that was submitted here; any change
@@ -872,10 +963,15 @@ function Destroy-Room([string]$sealedPath, [string]$why) {
     $fp = ""; try { $fp = (Get-FileHash -Algorithm SHA256 -LiteralPath $final).Hash.ToUpper() } catch { }
     $receipt = ""; if ($fp) { $receipt = ($fp.Substring(0, 16) -split '(?<=\G.{4})(?=.)') -join "-" }
     $when = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    try { Remove-Item -LiteralPath $Room -Recurse -Force -ErrorAction Stop } catch { }
-    foreach ($f in "exam.json", "Start_Exam.bat", "STUDENT_INSTRUCTIONS.txt") {
-        $p = Join-Path $ScriptDir $f; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+    if ($relocated) {
+        # safe to clean up: the submission is now at $final, not inside Room_Data
+        try { Remove-Item -LiteralPath $Room -Recurse -Force -ErrorAction Stop } catch { }
+        foreach ($f in "exam.json", "Start_Exam.bat", "STUDENT_INSTRUCTIONS.txt") {
+            $p = Join-Path $ScriptDir $f; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+        }
     }
+    # If relocation failed, Room_Data is kept (it still holds the sealed .examsub). exam.json is left in place
+    # too, so the sealed launcher treats this as non-final and its recursive copy recovers the .examsub.
     $note = @(("SUBMISSION - " + $Exam.Title), "",
               ("Student        : " + $State.Name + " (" + $State.Enroll + ")"),
               ("This exam was  : " + $why + " on " + $when), "",
@@ -948,15 +1044,27 @@ function Build-ViolationZip($st, $when) {
 
 # ---------------- in-terminal answer editors ----------------
 function Save-AnswerLines([string]$path, $lines) {
-    # write to a temp file, then swap it in, so a sudden exit never leaves a half-written answer
+    # write to a temp file, then swap it in, so a sudden exit never leaves a half-written answer.
     $tmp = $path + ".tmp"
-    try {
-        [System.IO.File]::WriteAllLines($tmp, [string[]]@($lines), $Utf8NoBom)
-        if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($tmp, $path, $null) } else { [System.IO.File]::Move($tmp, $path) }
-    } catch {
-        [System.IO.File]::WriteAllLines($path, [string[]]@($lines), $Utf8NoBom)
-        try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch { }
+    $data = [string[]]@($lines)
+    # 1) write the new content to the temp file (retry briefly). If this never succeeds (e.g. the disk is
+    #    full) we must NOT touch the existing answer - writing straight over it would truncate it first and
+    #    then fail too, losing the student's work. Keeping the last good save is better than an empty file.
+    $wrote = $false
+    for ($i = 0; $i -lt 3 -and -not $wrote; $i++) {
+        try { [System.IO.File]::WriteAllLines($tmp, $data, $Utf8NoBom); $wrote = $true } catch { Start-Sleep -Milliseconds 120 }
     }
+    if (-not $wrote) { return $false }
+    # 2) atomically swap it in (retry). Replace/Move leave the ORIGINAL intact if they fail, so on repeated
+    #    failure we still have both the old answer (at $path) and the new content (at $path.tmp) - nothing lost.
+    for ($i = 0; $i -lt 3; $i++) {
+        try {
+            if (Test-Path -LiteralPath $path) { [System.IO.File]::Replace($tmp, $path, $null) } else { [System.IO.File]::Move($tmp, $path) }
+            Mirror-AnswerToStore $path   # keep a crash-proof copy in the stable per-attempt store
+            return $true
+        } catch { Start-Sleep -Milliseconds 120 }
+    }
+    return $false   # swap kept failing (file locked?): original answer preserved, new content left in .tmp
 }
 
 # Fallback line-by-line editor (used only if the full-screen editor cannot run,
@@ -1025,14 +1133,14 @@ function Edit-AnswerByLines($q) {
             'u' {
                 if ($undo.Count -eq 0) { $msg = "Nothing to undo."; break }
                 $prev = $undo.Pop(); $lines.Clear(); $lines.AddRange([string[]]$prev)
-                Save-AnswerLines $path $lines; $msg = "Undone and saved."
+                if (Save-AnswerLines $path $lines) { $msg = "Undone and saved." } else { $msg = "Undone, but COULD NOT SAVE - free disk space." }
             }
             'c' { if (([string](Read-Host "Delete ALL lines of this answer? Type YES to confirm")).Trim() -ceq "YES") { $lines.Clear(); $changed = $true } }
             'q' { Write-Host ""; Write-Host $q.Text; Read-Host "Press Enter to continue writing" | Out-Null }
             'b' { return }
             default { $msg = "Unknown command: " + $cmd }
         }
-        if ($changed) { $undo.Push($before); Save-AnswerLines $path $lines; $msg = "Saved." }
+        if ($changed) { $undo.Push($before); if (Save-AnswerLines $path $lines) { $msg = "Saved." } else { $msg = "COULD NOT SAVE - free disk space (your last saved version is kept)." } }
     }
 }
 
@@ -1058,6 +1166,8 @@ using System; using System.Diagnostics; using System.IO; using System.Text; usin
 namespace ExamRun {
     public class Runner {
         private Process p; private readonly StringBuilder buf = new StringBuilder(); private readonly object lk = new object();
+        private readonly System.Collections.Generic.Queue<byte[]> inq = new System.Collections.Generic.Queue<byte[]>();
+        private readonly object inlk = new object(); private bool inClosing = false; private Thread inThread;
         public string Error = "";
         public bool Start(string exe, string args, string dir) {
             ProcessStartInfo psi = new ProcessStartInfo(exe, args);
@@ -1066,6 +1176,7 @@ namespace ExamRun {
             psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
             try { p = Process.Start(psi); } catch (Exception e) { Error = e.Message; return false; }
             Pump(p.StandardOutput.BaseStream); Pump(p.StandardError.BaseStream);
+            StartInputWriter();
             return true;
         }
         private void Pump(Stream s) {
@@ -1075,14 +1186,37 @@ namespace ExamRun {
             });
             t.IsBackground = true; t.Start();
         }
+        // stdin is written on a BACKGROUND thread so a program that never reads it can never block (freeze) the
+        // editor UI thread. Send/CloseInput only enqueue and return at once; the writer drains in order and a
+        // null item is the "close stdin" sentinel (so CloseInput/Ctrl+Z is ordered and non-blocking too).
+        private void StartInputWriter() {
+            inThread = new Thread(() => {
+                try {
+                    Stream bs = p.StandardInput.BaseStream;
+                    while (true) {
+                        byte[] chunk; bool close = false;
+                        lock (inlk) {
+                            while (inq.Count == 0) Monitor.Wait(inlk);
+                            chunk = inq.Dequeue();
+                            if (chunk == null) close = true;
+                        }
+                        if (close) { try { bs.Close(); } catch {} break; }
+                        try { bs.Write(chunk, 0, chunk.Length); bs.Flush(); } catch { break; }
+                    }
+                } catch { }
+            });
+            inThread.IsBackground = true; inThread.Start();
+        }
         public string Take() { lock (lk) { if (buf.Length == 0) return ""; string s = buf.ToString(); buf.Clear(); return s; } }
         public void Send(string text) {
-            try { byte[] bytes = new UTF8Encoding(false).GetBytes(text); Stream bs = p.StandardInput.BaseStream; bs.Write(bytes, 0, bytes.Length); bs.Flush(); } catch { }
+            try { byte[] bytes = new UTF8Encoding(false).GetBytes(text); lock (inlk) { if (!inClosing) { inq.Enqueue(bytes); Monitor.Pulse(inlk); } } } catch { }
         }
-        public void CloseInput() { try { p.StandardInput.BaseStream.Close(); } catch { } }
+        public void CloseInput() {
+            try { lock (inlk) { if (!inClosing) { inClosing = true; inq.Enqueue(null); Monitor.Pulse(inlk); } } } catch { }
+        }
         public bool Exited { get { try { return p == null || p.HasExited; } catch { return true; } } }
         public int ExitCode { get { try { return p.ExitCode; } catch { return -1; } } }
-        public void Kill() { try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { } }
+        public void Kill() { try { lock (inlk) { Monitor.Pulse(inlk); } } catch { } try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { } }
     }
 }
 '@
@@ -1448,7 +1582,7 @@ function Edit-AnswerFullScreen($q) {
                 if ($Run.Pending -eq "build") { $Run.Pending = $null; Invoke-PaneBuild $q $Run; $redraw = $true; break }
                 if (Update-PaneProgram $q $Run) { $redraw = $true; break }
                 if ($dirty -and ([DateTime]::Now - $lastEdit).TotalMilliseconds -ge 800) {
-                    Save-AnswerLines $path $L; $dirty = $false; $saved = $true; break
+                    if (Save-AnswerLines $path $L) { $dirty = $false; $saved = $true } else { $saved = $false }; break
                 }
                 Start-Sleep -Milliseconds 30
             }
@@ -1493,7 +1627,7 @@ function Edit-AnswerFullScreen($q) {
                 if ($key -eq "F5") {
                     if (-not $isCode) { $msg = "this is a theory question - there is nothing to run" }
                     else {
-                        if ($dirty) { Save-AnswerLines $path $L; $dirty = $false }
+                        if ($dirty) { if (Save-AnswerLines $path $L) { $dirty = $false } }
                         if ($Run.Runner) { Stop-PaneProgram $Run "stopped" }
                         $Run.Pane = $true; $Run.Lines.Clear(); $Run.Open = $false
                         Add-RunOut $Run ("Compiling and running " + $q.File + " ...`n") 'Muted'
@@ -1524,7 +1658,7 @@ function Edit-AnswerFullScreen($q) {
                 elseif ($key -eq "End") { if ($ctrl) { $cy = $L.Count - 1 }; $cx = $L[$cy].Length }
                 elseif ($key -eq "F2") {
                     if ($q.Image) {
-                        if ($dirty) { Save-AnswerLines $path $L; $dirty = $false }
+                        if ($dirty) { if (Save-AnswerLines $path $L) { $dirty = $false } }
                         Show-ExamImage $q
                         $lastW = 0                                  # force a full redraw
                     } else { $msg = "this question has no picture" }
@@ -1614,7 +1748,7 @@ function Edit-AnswerFullScreen($q) {
                     if ($L.Count -gt 1) { $L.RemoveAt($cy); if ($cy -ge $L.Count) { $cy = $L.Count - 1 } } else { $L[0] = "" }
                     $cx = [Math]::Min($cx, $L[$cy].Length)
                 }
-                elseif ($ctrl -and $key -eq "S") { Save-AnswerLines $path $L; $dirty = $false; $msg = "saved" }
+                elseif ($ctrl -and $key -eq "S") { if (Save-AnswerLines $path $L) { $dirty = $false; $msg = "saved" } else { $msg = "COULD NOT SAVE - free disk space; your last saved version is kept" } }
 
                 if ($op -eq "edit" -or $op -eq "type") { $dirty = $true; $lastEdit = [DateTime]::Now }
                 if ($key -ne "UpArrow" -and $key -ne "DownArrow" -and $key -ne "PageUp" -and $key -ne "PageDown") { $wantX = $cx }
@@ -1624,12 +1758,14 @@ function Edit-AnswerFullScreen($q) {
         }
     } finally {
         if ($Run -and $Run.Runner) { try { $Run.Runner.Kill() } catch { } }      # never leave a student program running
-        if ($dirty) { try { Save-AnswerLines $path $L } catch { } }
+        $saveFailed = $false
+        if ($dirty) { if (-not (Save-AnswerLines $path $L)) { $saveFailed = $true } }   # honor a failed save: warn, don't silently drop the buffer
         if ($inModeSet) { try { [void][ExamVT.Con]::SetConsoleMode($inH, $oldInMode) } catch { } }
         [Console]::TreatControlCAsInput = $oldCtrlC
         [Console]::ResetColor()
         [Console]::CursorVisible = $true
         Clear-Host
+        if ($saveFailed) { try { Write-Host ""; Write-Host "  WARNING: your most recent edits could NOT be saved (disk full / file locked)." -ForegroundColor Red; Write-Host "  Your earlier saved version is kept. Tell your invigilator before continuing." -ForegroundColor Red; Start-Sleep -Seconds 2 } catch { } }
     }
 }
 
@@ -1778,13 +1914,25 @@ function Invoke-Program([string]$exe, [string]$arguments, [string]$dir, [string]
     }
     finally { if ($oldIn) { try { [Console]::InputEncoding = $oldIn } catch { } } }
     $outTask = $p.StandardOutput.ReadToEndAsync(); $errTask = $p.StandardError.ReadToEndAsync()
-    # Write the input as raw bytes and close the raw stream: the .NET StandardInput writer would
-    # otherwise put an invisible UTF-8 BOM in front of the input, and the program would misread it.
+    # Write the input as raw bytes (no BOM - the .NET StandardInput writer would otherwise prepend a UTF-8 BOM
+    # that the program misreads) WITHOUT blocking the timeout: a synchronous Write() blocks once the pipe fills
+    # if the program never reads stdin, so WaitForExit (and the timeout) is never reached and the room freezes.
+    # Write async, wait at most the run budget; if it can't drain, kill the program and report a timeout.
+    $stdinStuck = $false
     try {
         $bs = $p.StandardInput.BaseStream
-        if ($inputText) { $bytes = $Utf8NoBom.GetBytes($inputText); $bs.Write($bytes, 0, $bytes.Length); $bs.Flush() }
-        $bs.Close()
+        if ($inputText) {
+            $bytes = $Utf8NoBom.GetBytes($inputText)
+            $wTask = $bs.WriteAsync($bytes, 0, $bytes.Length)
+            if (-not $wTask.Wait($timeoutSec * 1000)) { try { $p.Kill() } catch { }; $stdinStuck = $true }
+            else { $bs.Flush() }
+        }
+        if (-not $stdinStuck) { $bs.Close() }
     } catch { }
+    if ($stdinStuck) {
+        [void]$p.WaitForExit(3000)
+        return @{ Out = $outTask.Result; Err = $errTask.Result; ExitCode = -1; TimedOut = $true; StartFailed = $false }
+    }
     $finished = $p.WaitForExit($timeoutSec * 1000)
     if (-not $finished) { try { $p.Kill() } catch { }; [void]$p.WaitForExit(3000) }
     $code = -1; if ($finished) { $code = $p.ExitCode }
@@ -1870,7 +2018,11 @@ function Get-BlockedReason($q) {
             $rules += ,@('\b(fopen|freopen|_?wfopen|_?open|_?sopen)\s*\(\s*(?!"[^"\\/:]*"\s*,)', "open files outside the exam folder")
         }
         "python" {
-            $rules += ,@('(?m)^\s*(import|from)\s+(os|subprocess|socket|urllib|urllib2|urllib3|http|requests|ftplib|smtplib|telnetlib|webbrowser|ctypes|shutil|pathlib|glob|multiprocessing|asyncio|platform|winreg|pty|importlib|builtins|pickle|marshal|code|runpy|zipimport|io|tempfile)\b', "use other programs, files or the network")
+            # match a banned module ANYWHERE on an import statement - comma lists (`import math, os`), `as`
+            # aliases, and inline imports after a `;` or a `:` (`x=0; import os`, `if True: import os`) - stopping
+            # at a # so a comment is not flagged.
+            # (This is a deterrent/feedback filter, not a sandbox - a determined student can still reach the OS.)
+            $rules += ,@('(?m)(?:^|;|:)\s*(?:import|from)\s+[^\n#]*\b(os|subprocess|socket|urllib|urllib2|urllib3|http|requests|ftplib|smtplib|telnetlib|webbrowser|ctypes|shutil|pathlib|glob|multiprocessing|asyncio|platform|winreg|pty|importlib|builtins|pickle|marshal|code|runpy|zipimport|io|tempfile)\b', "use other programs, files or the network")
             $rules += ,@('\b(__import__|exec|eval|compile|getattr|setattr|delattr|globals|locals|vars|breakpoint)\s*\(|__builtins__|__class__|__subclasses__|__globals__|__dict__', "run hidden code (use int(input()) instead of eval)")
             $rules += ,@('\bopen\s*\(\s*(?![rRbBuUfF]{0,2}["''][^"''\\/:]*["'']\s*[,)])', "open files outside the exam folder")
         }
@@ -2261,7 +2413,10 @@ if (-not $State.Enroll) {
     $State.Name   = ([string](Read-Host "Full name")).Trim()
     Save-State $State
     Reset-AnswerFolder                       # nothing prepared in the room folder before the exam survives
+    Set-AttemptStore $State; Restore-AttemptStore   # recover this student's answers from an interrupted earlier session
 }
+# keep the recovery store active even when the student was already enrolled (a resumed, non-sealed session)
+if (-not $Store) { Set-AttemptStore $State }
 
 # ---- exam lockdown (students only) ----
 $oldCtrlC = $false; try { $oldCtrlC = [Console]::TreatControlCAsInput; [Console]::TreatControlCAsInput = $true } catch { }   # Ctrl+C cannot kill the exam
