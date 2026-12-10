@@ -223,6 +223,7 @@ $LangInfo = @{
     c      = @{ Name = "C";      Ext = ".c" }
     cpp    = @{ Name = "C++";    Ext = ".cpp" }
     python = @{ Name = "Python"; Ext = ".py" }
+    pyjava = @{ Name = "Python / Java"; Ext = "" }
     sql    = @{ Name = "SQL";    Ext = ".sql" }
     oracle = @{ Name = "Oracle SQL/PLSQL"; Ext = ".sql" }
     text   = @{ Name = "Theory"; Ext = ".txt" }
@@ -410,18 +411,31 @@ foreach ($jq in $ExamQuestions) {
     $id = "Q" + $qn
     $starter = [string]$jq.Starter
     $base = $id; $class = ""
-    if ($type -eq "java") {
+    # a "Python or Java" question: the student picks ONE language in the room (locked once chosen).
+    # Prepare BOTH a Java and a Python answer target now; Type/File/Class/Starter stay empty until the pick.
+    $pjJavaFile = ""; $pjJavaClass = ""; $pjJavaStarter = ""; $pjPyFile = ""; $pjPyStarter = ""
+    if ($type -eq "pyjava") {
+        $pjJavaClass   = $id
+        $pjJavaFile    = $id + ".java"
+        $pjJavaStarter = "import java.util.*;`r`npublic class $id {`r`n    public static void main(String[] args) {`r`n        Scanner sc = new Scanner(System.in);`r`n        // write your code here`r`n    }`r`n}`r`n"
+        $pjPyFile      = $id + ".py"
+        $pjPyStarter   = "# Write your Python program here`r`n# read input with input(), print output with print()`r`n"
+        $starter = ""; $base = ""   # no single answer file until the student picks a language
+    }
+    elseif ($type -eq "java") {
         # Java: the file must be named after the public class
         $cm = [regex]::Match($starter, 'public\s+(?:final\s+|abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)')
         if ($cm.Success) { $class = $cm.Groups[1].Value; $base = $class } else { $class = $id }
     }
     $label = [string]$jq.Label; if (-not $label) { $label = $id }       # e.g. "Q.1(a)" from the paper numbering
     $title = [string]$jq.Title; if (-not $title) { $title = (([string]$jq.Text).Trim() -split "`r?`n")[0] }
+    $qFile = ""; if ($type -ne "pyjava") { $qFile = ($base + $LangInfo[$type].Ext) }
     $Questions += [pscustomobject]@{
         Id = $id; Num = $qn; Label = $label; Title = $title; Text = [string]$jq.Text; Type = $type
         Marks = [int]$jq.Marks; CO = [string]$jq.CO; BL = [string]$jq.Bloom; Starter = $starter
-        File = ($base + $LangInfo[$type].Ext); Class = $class; Setup = [string]$jq.Setup
+        File = $qFile; Class = $class; Setup = [string]$jq.Setup
         Image = [string]$jq.Image; ImageName = [string]$jq.ImageName
+        Chosen = ""; JavaFile = $pjJavaFile; JavaClass = $pjJavaClass; JavaStarter = $pjJavaStarter; PyFile = $pjPyFile; PyStarter = $pjPyStarter
     }
 }
 if ($Questions.Count -eq 0) { Fail-Start "This exam has no questions." }
@@ -539,6 +553,11 @@ if ($OnWindows) {
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h, uint f);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
+[System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern System.IntPtr GetWindowLongPtr(System.IntPtr h, int i);
+[System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern System.IntPtr SetWindowLongPtr(System.IntPtr h, int i, System.IntPtr v);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetSystemMenu(System.IntPtr h, bool revert);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DeleteMenu(System.IntPtr hMenu, uint pos, uint flags);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DrawMenuBar(System.IntPtr h);
 '@
     } catch { $OnWindows = $false }
     # never run an exam WITHOUT the anti-cheat (e.g. PowerShell locked down by the IT department)
@@ -573,10 +592,29 @@ function Start-ClipGuard {
     } catch { }
 }
 
+# Disable MINIMIZE, MAXIMIZE and RESIZE on the exam window. The Close (X) button still works.
+function Disable-WindowChrome($h) {
+    if (-not $OnWindows -or $h -eq [System.IntPtr]::Zero) { return }
+    try {
+        $GWL_STYLE = -16
+        $s = ([Exam.WinLock]::GetWindowLongPtr($h, $GWL_STYLE)).ToInt64()
+        $s = $s -band (-bnot 0x00020000)   # remove WS_MINIMIZEBOX  (no minimize button, Win+M ignored)
+        $s = $s -band (-bnot 0x00010000)   # remove WS_MAXIMIZEBOX
+        $s = $s -band (-bnot 0x00040000)   # remove WS_THICKFRAME   (no resizing by dragging the border)
+        [void][Exam.WinLock]::SetWindowLongPtr($h, $GWL_STYLE, [System.IntPtr]::new($s))
+        $menu = [Exam.WinLock]::GetSystemMenu($h, $false)
+        if ($menu -ne [System.IntPtr]::Zero) {
+            foreach ($cmd in 0xF020, 0xF030, 0xF000, 0xF120) { [void][Exam.WinLock]::DeleteMenu($menu, [uint32]$cmd, 0) }  # SC_MINIMIZE/MAXIMIZE/SIZE/RESTORE - SC_CLOSE is kept
+        }
+        [void][Exam.WinLock]::SetWindowPos($h, [System.IntPtr]::Zero, 0,0,0,0, 0x27)   # SWP_NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED (apply the style change)
+        [void][Exam.WinLock]::DrawMenuBar($h)
+    } catch { }
+}
 function Lock-ExamWindow {
     if (-not $OnWindows) { return }
     try {
         $h = Get-ExamWindow
+        Disable-WindowChrome $h
         [Exam.WinLock]::ShowWindow($h, 3) | Out-Null                 # 3 = SW_MAXIMIZE
         [Exam.WinLock]::SetWindowPos($h, [System.IntPtr]::new(-1), 0,0,0,0, 0x0003) | Out-Null  # topmost, keep size/pos
         [Exam.WinLock]::SetForegroundWindow($h) | Out-Null
@@ -606,6 +644,10 @@ function Start-FocusWatch {
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetAncestor(System.IntPtr h, uint f);
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
 [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsZoomed(System.IntPtr h);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
 '@
             } catch { return }
             $console = [EW.W]::GetConsoleWindow()
@@ -616,7 +658,7 @@ function Start-FocusWatch {
             #  - answers are written inside the room, so NO other window is ever allowed
             #  - every exit is logged with the app/window switched to
             #  - exam LOCKS if away for ~0.75 s in a row, or on exit number $MaxExits
-            $away = 0; $exits = 0
+            $away = 0; $exits = 0; $wasMin = $false
             $selfPid = [uint32][System.Diagnostics.Process]::GetCurrentProcess().Id
             $guard = [bool]('ExamVT.KeyGuard' -as [type]); $seenBlocked = 0; $seenRemoved = 0
             if ($guard) { $seenBlocked = [ExamVT.KeyGuard]::Blocked; $seenRemoved = [ExamVT.KeyGuard]::Removed }
@@ -642,7 +684,20 @@ function Start-FocusWatch {
                     }
                 }
                 $fg = [EW.W]::GetForegroundWindow()
-                if ($fg -eq [System.IntPtr]::Zero) { continue }                         # mid-switch, no window yet
+                $minimized = $false; try { $minimized = [EW.W]::IsIconic($mine) } catch { }
+                if ($minimized) {
+                    # minimizing is DISABLED - if the window was minimized anyway (e.g. Win+D / Show desktop),
+                    # snap it straight back so it can never be used to peek at something else.
+                    try { [EW.W]::ShowWindow($mine, 9) | Out-Null; [EW.W]::ShowWindow($mine, 3) | Out-Null; [EW.W]::SetForegroundWindow($mine) | Out-Null } catch { }   # 9=SW_RESTORE, 3=SW_MAXIMIZE
+                    if (-not $wasMin) { Add-Content -LiteralPath $FocusLog -Value ((Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  NOTICE: the student tried to minimize the exam window - it was restored automatically") -ErrorAction SilentlyContinue; $wasMin = $true }
+                    $away = 0
+                    continue
+                }
+                $wasMin = $false
+                # keep the exam window FULL-SCREEN: double-clicking the title bar (or any restore) un-maximizes it,
+                # and since maximize is disabled it could get stuck small - so snap it back to maximized.
+                try { if (-not [EW.W]::IsZoomed($mine)) { [EW.W]::ShowWindow($mine, 3) | Out-Null } } catch { }   # 3 = SW_MAXIMIZE
+                if ($fg -eq [System.IntPtr]::Zero) { continue }                          # mid-switch, no window yet
                 $sb = New-Object System.Text.StringBuilder 512; [EW.W]::GetWindowText($fg, $sb, 512) | Out-Null
                 $title = $sb.ToString()
                 if ($fg -eq $mine -or $fg -eq $console) {
@@ -726,7 +781,10 @@ function Load-State {
     return @{ Enroll = ""; Name = ""; Submitted = $false; SubmittedAt = "" }
 }
 function Save-State($st) { ($st | ConvertTo-Json -Depth 6) | Set-Content -Encoding UTF8 -LiteralPath $StateFile }
-function AnswerPath($q) { Join-Path $AnsDir $q.File }
+function AnswerPath($q) {
+    if (-not $q.File) { return (Join-Path $AnsDir ($q.Id + ".__unset__")) }   # "Python or Java" question before the student picks
+    Join-Path $AnsDir $q.File
+}
 function Get-ZipPath($st) { Join-Path $Room ($st.Enroll + "_" + $ExamCode + "_submission.zip") }
 # the sealed (encrypted) submission - used when the exam carries a submission key
 function Get-SealedPath($st) { Join-Path $Room ($st.Enroll + "_" + $ExamCode + ".examsub") }
@@ -735,6 +793,7 @@ function Get-PackagePath($st) { if ($SubmissionKey) { return (Get-SealedPath $st
 function Ensure-Room {
     foreach ($d in @($Room, $AnsDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null } }
     foreach ($q in $Questions) {
+        if ($q.Type -eq 'pyjava') { continue }   # the answer file is created when the student picks the language
         $p = AnswerPath $q
         if (-not (Test-Path -LiteralPath $p)) { [System.IO.File]::WriteAllText($p, $q.Starter, $Utf8NoBom) }   # no BOM: javac rejects it
     }
@@ -785,6 +844,7 @@ function Restore-AttemptStore {
         $sa = Join-Path $script:Store 'answers'
         $restored = 0; $failed = 0
         foreach ($q in $Questions) {
+            if (-not $q.File) { continue }   # "Python or Java" question not yet resolved to a language
             $src = Join-Path $sa $q.File
             if (-not (Test-Path -LiteralPath $src)) { continue }
             $ok = $false
@@ -871,6 +931,7 @@ function Banner([string]$sub, [string]$tone = 'Accent') {
 }
 # an answer counts as written when it is no longer empty and differs from the starter code
 function Test-Answered($q) {
+    if ($q.Type -eq 'pyjava') { return $false }   # no language chosen yet = not answered
     try {
         $a = [System.IO.File]::ReadAllText((AnswerPath $q)).Trim()
         return [bool]($a -and $a -ne ([string]$q.Starter).Trim())
@@ -882,6 +943,71 @@ function Get-QInfo($q) {
     if ($q.BL) { $parts += ("Bloom: " + $q.BL) }
     $parts += ([string]$q.Marks + " marks")
     return ($parts -join " | ")
+}
+
+# ---------------- "Python or Java" question: the student picks one language, then it is LOCKED ----------------
+function Apply-LangChoice($q, [string]$lang) {
+    if ($lang -eq 'java') {
+        $q.Type = 'java'; $q.File = $q.JavaFile; $q.Class = $q.JavaClass; $q.Starter = $q.JavaStarter
+    } else {
+        $q.Type = 'python'; $q.File = $q.PyFile; $q.Class = ''; $q.Starter = $q.PyStarter
+    }
+    $q.Chosen = $lang
+    try { $p = AnswerPath $q; if (-not (Test-Path -LiteralPath $p)) { [System.IO.File]::WriteAllText($p, $q.Starter, $Utf8NoBom) } } catch { }
+}
+function Lang-StorePath { if ($script:Store) { return (Join-Path $script:Store 'lang.json') } else { return $null } }
+function Save-LangChoice($q) {
+    # keep the choice in the recovery store too, so it survives a sealed room being re-extracted / an interrupted session
+    $lp = Lang-StorePath; if (-not $lp) { return }
+    try {
+        $m = @{}
+        if (Test-Path -LiteralPath $lp) { $o = Get-Content -LiteralPath $lp -Raw | ConvertFrom-Json; foreach ($pr in $o.PSObject.Properties) { $m[$pr.Name] = [string]$pr.Value } }
+        $m[$q.Id] = $q.Chosen
+        ($m | ConvertTo-Json) | Set-Content -Encoding UTF8 -LiteralPath $lp
+    } catch { }
+}
+function Resolve-ChosenLanguages($State) {
+    # lock every "Python or Java" question whose language was already chosen (from the state file or the recovery store)
+    $choices = @{}
+    foreach ($q in $Questions) {
+        if ($q.Type -ne 'pyjava') { continue }
+        $v = [string]$State["Lang_" + $q.Id]
+        if ($v -eq 'java' -or $v -eq 'python') { $choices[$q.Id] = $v }
+    }
+    $lp = Lang-StorePath
+    if ($lp -and (Test-Path -LiteralPath $lp)) {
+        try { $o = Get-Content -LiteralPath $lp -Raw | ConvertFrom-Json; foreach ($pr in $o.PSObject.Properties) { $vv = [string]$pr.Value; if ($vv -eq 'java' -or $vv -eq 'python') { $choices[$pr.Name] = $vv } } } catch { }
+    }
+    foreach ($q in $Questions) {
+        if ($q.Type -eq 'pyjava' -and $choices.ContainsKey($q.Id)) {
+            Apply-LangChoice $q $choices[$q.Id]
+            $State["Lang_" + $q.Id] = $q.Chosen
+        }
+    }
+}
+function Choose-Language($q, $State) {
+    if ($q.Type -ne 'pyjava') { return $true }
+    Write-Host ""
+    Out-Style "   This question can be answered in PYTHON or JAVA. Choose ONE - it is LOCKED and cannot be changed." 'Accent'
+    while ($true) {
+        # step 1 - pick the language
+        $c = (Read-Exam "   Answer in [P]ython or [J]ava?  (Enter = cancel)").Trim().ToUpper()
+        if ($c -eq "") { return $false }
+        $lang = ""
+        if ($c -eq "P") { $lang = "python" } elseif ($c -eq "J") { $lang = "java" }
+        else { Out-Style "   Type P for Python or J for Java." 'Warning'; continue }
+        $name = if ($lang -eq "java") { "JAVA" } else { "PYTHON" }
+        # step 2 - confirm (the choice is final)
+        Write-Host ""
+        Out-Style ("   You chose " + $name + ". Once you confirm you CANNOT switch language for this question.") 'Warning'
+        $yn = (Read-Exam ("   Type LOCK to lock " + $name + " for Question " + $q.Num + " (this is final), or press Enter to choose again")).Trim().ToUpper()
+        if ($yn -eq "LOCK") { Apply-LangChoice $q $lang; break }
+        Out-Style "   Not locked - choose again." 'Muted'; Write-Host ""
+    }
+    $State["Lang_" + $q.Id] = $q.Chosen; Save-State $State; Save-LangChoice $q
+    Out-Style ("   Locked: Question " + $q.Num + " will be answered in " + $LangInfo[$q.Type].Name + ".") 'Success'
+    Start-Sleep -Milliseconds 800
+    return $true
 }
 
 # ---------------- sealing (encryption) ----------------
@@ -920,6 +1046,12 @@ function Build-SubmissionZip($st, [string]$when, [bool]$terminated, [string]$kin
     Get-ChildItem -LiteralPath $SubDir -ErrorAction SilentlyContinue | Remove-Item -Force -Recurse -ErrorAction SilentlyContinue
     $files = @()
     foreach ($q in $Questions) {
+        if ($q.Type -eq 'pyjava') {
+            # the student never chose a language for this question - nothing to submit
+            $st["H_" + $q.Id] = ""
+            $files += [ordered]@{ Id = $q.Id; Title = $q.Title; Type = "pyjava"; File = ""; Marks = $q.Marks; Sha256 = "" }
+            continue
+        }
         $src = AnswerPath $q
         if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $SubDir $q.File) -Force }
         $h = Get-FileSha256 $src
@@ -1868,7 +2000,7 @@ function Show-ExamImage($q) {
     Assert-NoViolation              # left the exam while the picture was open -> lock screen
 }
 
-function Show-Question($q) {
+function Show-Question($q, $State) {
     Banner ("Question " + $q.Num + " of " + $Questions.Count)
     Write-Host ""
     Write-Host (" " + $q.Label + "   " + $q.Title) -ForegroundColor White
@@ -1886,6 +2018,9 @@ function Show-Question($q) {
     Write-Host "  arrow keys move the cursor, type normally, Esc returns to the menu." -ForegroundColor Gray
     Write-Host "Every change is saved automatically." -ForegroundColor Gray
     Write-Host ""
+    if ($q.Type -eq 'pyjava') {
+        if (-not (Choose-Language $q $State)) { return }
+    }
     while ($true) {
         if ($q.Image) { $go = Read-Exam "Start writing your answer now? (Y/n, I = view the picture)" }
         else { $go = Read-Exam "Start writing your answer now? (Y/n)" }
@@ -2067,7 +2202,10 @@ function Write-BlockedRun($q, [string]$why) {
     Write-ExamNotice ("blocked a program for " + $q.Label + " - it tried to " + $why)
 }
 
-function Compile-Run($q) {
+function Compile-Run($q, $State) {
+    if ($q.Type -eq 'pyjava') {
+        if (-not (Choose-Language $q $State)) { return }
+    }
     Banner ("Run " + $q.Id + "  -  " + $LangInfo[$q.Type].Name)
     if ($q.Type -eq "text") {
         Write-Host "This is a theory (text) question - there is nothing to run." -ForegroundColor White
@@ -2204,7 +2342,8 @@ function Review-Answers {
         Write-Host ""
         Write-Host (" " + $q.Label + " - " + $q.Title + "   [" + (Get-QInfo $q) + "]") -ForegroundColor White
         Line
-        Get-Content -LiteralPath (AnswerPath $q) | ForEach-Object { Write-Host ("   " + $_) }
+        if ($q.Type -eq 'pyjava') { Write-Host "   (not attempted - open it and choose Python or Java to answer)" -ForegroundColor DarkGray }
+        else { Get-Content -LiteralPath (AnswerPath $q) | ForEach-Object { Write-Host ("   " + $_) } }
         Line
     }
     [void](Read-Exam "Press Enter to return")
@@ -2217,6 +2356,10 @@ function Submit-Answers($State) {
         # ---- FINAL submission: sealed, then this exam room removes itself ----
         Write-Host ""
         foreach ($q in $Questions) {
+            if ($q.Type -eq 'pyjava') {
+                Write-Host ("   {0,-7} {1}" -f $q.Label, "NOT ATTEMPTED (no language chosen)") -ForegroundColor Gray
+                continue
+            }
             $p = AnswerPath $q; $txt = ""; if (Test-Path -LiteralPath $p) { $txt = [System.IO.File]::ReadAllText($p) }
             # (NOT "$state": PowerShell names ignore case, that would overwrite the student's $State)
             $ansInfo = "answered"
@@ -2370,14 +2513,14 @@ function Run-StudentMenu($State) {
         $c = (Read-Exam "   Choose").Trim().ToUpper()
         if ($c -match '^\d+$') {
             $i = [int]$c
-            if ($i -ge 1 -and $i -le $Questions.Count) { Show-Question $Questions[$i - 1] }
+            if ($i -ge 1 -and $i -le $Questions.Count) { Show-Question $Questions[$i - 1] $State }
             continue
         }
         switch ($c) {
             "R" {
                 $w = (Read-Exam ("Run which question? (1-" + $Questions.Count + ")")).Trim()
                 $wi = $w -as [int]
-                if ($wi -ne $null -and $wi -ge 1 -and $wi -le $Questions.Count) { Compile-Run $Questions[$wi - 1] }
+                if ($wi -ne $null -and $wi -ge 1 -and $wi -le $Questions.Count) { Compile-Run $Questions[$wi - 1] $State }
             }
             "V" { Review-Answers }
             "S" { Submit-Answers $State }
@@ -2401,6 +2544,7 @@ function Run-StudentMenu($State) {
 # ---------------- main ----------------
 Ensure-Room
 $State = Load-State
+Resolve-ChosenLanguages $State   # lock any "Python or Java" questions already chosen in this room's state
 
 if ($Faculty) {
     Out-Style "Evaluation is done in the faculty app: Exam Room Builder -> 'Evaluate submissions'." 'Muted'
@@ -2436,10 +2580,10 @@ if (-not $State.Enroll) {
     $State.Name   = ([string](Read-Host "Full name")).Trim()
     Save-State $State
     Reset-AnswerFolder                       # nothing prepared in the room folder before the exam survives
-    Set-AttemptStore $State; Restore-AttemptStore   # recover this student's answers from an interrupted earlier session
+    Set-AttemptStore $State; Resolve-ChosenLanguages $State; Restore-AttemptStore   # recover this student's answers (and language picks) from an interrupted earlier session
 }
 # keep the recovery store active even when the student was already enrolled (a resumed, non-sealed session)
-if (-not $Store) { Set-AttemptStore $State }
+if (-not $Store) { Set-AttemptStore $State; Resolve-ChosenLanguages $State }
 
 # ---- exam lockdown (students only) ----
 $oldCtrlC = $false; try { $oldCtrlC = [Console]::TreatControlCAsInput; [Console]::TreatControlCAsInput = $true } catch { }   # Ctrl+C cannot kill the exam

@@ -187,8 +187,8 @@ $rd.Dispose();$gz.Dispose();$ms.Dispose()
 }
 
 # ---------------- data ----------------
-$TypeCodes   = @("java", "c", "cpp", "python", "sql", "oracle", "text")
-$TypeNames   = @("Java", "C", "C++", "Python", "SQL (SQLite practice)", "Oracle SQL / PL/SQL (Oracle XE)", "Theory (text answer)")
+$TypeCodes   = @("java", "c", "cpp", "python", "pyjava", "sql", "oracle", "text")
+$TypeNames   = @("Java", "C", "C++", "Python", "Python or Java (student picks)", "SQL (SQLite practice)", "Oracle SQL / PL/SQL (Oracle XE)", "Theory (text answer)")
 $BloomLevels = @("Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create")
 $BloomCodes  = @("R", "U", "A", "N", "E", "C")
 
@@ -1312,6 +1312,7 @@ function Update-TypeDependent([string]$type) {
     } else {
         $lblTests.Text = "Each row: the input the program reads, and the output it must print. Double-click a cell to edit (Enter adds a new line). Test cases stay in YOUR exam file - they are never copied into the student room or the question paper."
         if ($type -eq "java") { $lblStarter.Text = "Starter code  (must contain  public class Name  - the file is named after it)" }
+        elseif ($type -eq "pyjava") { $lblStarter.Text = "Starter code is added automatically - the student picks Python or Java in the exam, and gets a ready Java class shell or a blank Python file. (Anything typed here is ignored.)" }
         else { $lblStarter.Text = "Starter code  (the student's answer file starts with this)" }
     }
 }
@@ -2501,14 +2502,17 @@ function Load-Submissions([string]$folder, $rsa = $null) {
             $fe = $null; if ($mf) { $fe = @($mf.Files) | Where-Object { $_.Id -eq ("Q" + ($i + 1)) } | Select-Object -First 1 }
             $path = $null; $code = "(no answer file in this submission)"; $integrity = ""
             if ($st.Problem) { $code = "(this submission cannot be opened: " + $st.Problem + ")" }
-            if ($fe) {
+            if ($q.Type -eq "pyjava" -and (-not $fe -or -not $fe.File)) { $code = "(not attempted - the student did not choose Python or Java)" }
+            if ($fe -and $fe.File) {
                 $path = Join-Path $dir ([string]$fe.File)
                 if (Test-Path -LiteralPath $path) {
                     $code = [System.IO.File]::ReadAllText($path)
                     if ($fe.Sha256 -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLower() -ne [string]$fe.Sha256)) { $integrity = "WARNING: this answer does not match its submitted fingerprint (changed after submitting)." }
                 } else { $path = $null }
             }
-            $part = @{ Index = $i; Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Type = $q.Type; Max = [int]$q.Marks; Path = $path; Code = $code
+            $effType = $q.Type
+            if ($q.Type -eq "pyjava") { if ($fe -and $fe.Type -and $fe.Type -ne "pyjava") { $effType = [string]$fe.Type } }   # grade in the language the student actually chose
+            $part = @{ Index = $i; Label = $labels[$i]; Title = (Get-QShortTitle $q 60); Type = $effType; Max = [int]$q.Marks; Path = $path; Code = $code
                        Integrity = $integrity; TestNote = ""; Details = ""; Passed = $null; Total = $null; Suggested = ""; Marks = ""; Remark = "" }
             if ($sv) {
                 $m = @($sv.Marks); $rk = @($sv.Remarks)
